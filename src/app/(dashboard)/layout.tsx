@@ -1,5 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { signOut } from '@/lib/supabase/sign-out'
+import { AccountDisabled } from '@/components/account-disabled'
 import { Sidebar } from '@/components/dashboard/sidebar'
 import type { Restaurant } from '@/types'
 
@@ -23,16 +25,11 @@ export default async function DashboardLayout({
         .single()
 
     if (!profile) redirect('/login')
+    if (!profile.is_active) return <AccountDisabled />
+    // Catalogue, chiffres et réglages sont réservés au gérant ; le reste du personnel travaille à la caisse.
+    if (profile.role !== 'OWNER') redirect('/pos')
 
     const restaurant = (Array.isArray(profile.restaurants) ? profile.restaurants[0] : profile.restaurants) as Restaurant | null
-
-    async function signOut() {
-        'use server'
-
-        const supabase = await createClient()
-        await supabase.auth.signOut()
-        redirect('/login')
-    }
 
     return (
         <div className="h-screen flex overflow-hidden bg-muted/30">

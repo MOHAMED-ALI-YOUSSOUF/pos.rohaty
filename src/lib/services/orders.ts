@@ -1,49 +1,35 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { CartItem } from '@/types'
-import type { OrderStatus, OrderType } from '@/lib/constants'
+import type { CartItem, Submission } from '@/types'
+import type { OrderType } from '@/lib/constants'
+import { callSale } from './sale-rpc'
 
-export interface CreateOrderInput {
-    restaurantId: string
-    profileId: string
+export interface CreateOrderInput extends Submission {
     tableId: string | null
     orderType: OrderType
-    status: OrderStatus
-    total: number
     note: string
     items: CartItem[]
+    terminalId: string | null
 }
 
-export async function createOrder(supabase: SupabaseClient, input: CreateOrderInput) {
-    const { data: order, error: orderError } = await supabase
-        .from('orders')
-        .insert({
-            restaurant_id: input.restaurantId,
-            table_id: input.tableId,
-            order_type: input.orderType,
-            status: input.status,
-            subtotal: input.total,
-            discount: 0,
-            total: input.total,
-            note: input.note || null,
-            created_by: input.profileId,
-        })
-        .select()
-        .single()
-
-    if (orderError || !order) throw orderError ?? new Error('Erreur création commande')
-
-    const { error: itemsError } = await supabase.from('order_items').insert(
-        input.items.map((item) => ({
-            order_id: order.id,
+/** Enregistre la commande et, si un mode de paiement est donné, son encaissement : tout ou rien. */
+export function createOrder(supabase: SupabaseClient, input: CreateOrderInput) {
+    return callSale(supabase, 'create_order', {
+        p_order_id: input.orderId,
+        p_order_type: input.orderType,
+        p_items: input.items.map((item) => ({
             product_id: item.productId,
-            product_name: item.productName,
             quantity: item.quantity,
             unit_price: item.unitPrice,
-            total: item.unitPrice * item.quantity,
             note: item.note || null,
-        }))
-    )
+        })),
+        p_table_id: input.tableId,
+        p_note: input.note || null,
+        p_method: input.method,
+        p_received: input.received,
+        p_terminal_id: input.terminalId,
+    })
+}
 
-    if (itemsError) throw itemsError
-    return order
+export function cancelOrder(supabase: SupabaseClient, orderId: string) {
+    return callSale(supabase, 'cancel_order', { p_order_id: orderId })
 }

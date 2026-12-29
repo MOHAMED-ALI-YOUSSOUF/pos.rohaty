@@ -36,47 +36,32 @@ export default function RegisterPage() {
         const supabase = createClient()
         const slug = slugify(restaurantName)
 
-        // 1. Créer le compte Auth
-        const { data: authData, error: authError } = await supabase.auth.signUp({
-            email,
-            password,
-        })
-
-        if (authError || !authData.user) {
-            toast.error(authError?.message || 'Erreur lors de la création du compte')
-            setLoading(false)
-            return
-        }
-
-        const userId = authData.user.id
-
-        // 2. Créer le restaurant
-        const { data: restaurant, error: restaurantError } = await supabase
-            .from('restaurants')
-            .insert({
-                name: restaurantName,
-                slug,
-                currency: 'FDJ',
+        // 1. Créer le compte Auth, sauf si un premier essai l'a déjà fait (nom de restaurant refusé)
+        const { data: { session } } = await supabase.auth.getSession()
+        if (session?.user.email !== email.trim().toLowerCase()) {
+            const { data: authData, error: authError } = await supabase.auth.signUp({
+                email,
+                password,
             })
-            .select('id')
-            .single()
 
-        if (restaurantError || !restaurant) {
-            toast.error(restaurantError?.message || 'Erreur lors de la création du restaurant')
-            setLoading(false)
-            return
+            if (authError || !authData.user) {
+                toast.error(authError?.message || 'Erreur lors de la création du compte')
+                setLoading(false)
+                return
+            }
         }
 
-        // 3. Créer le profil OWNER
-        const { error: profileError } = await supabase.from('profiles').insert({
-            user_id: userId,
-            restaurant_id: restaurant.id,
-            full_name: fullName,
-            role: 'OWNER',
+        // 2. Créer le restaurant et son gérant, ensemble ou pas du tout
+        const { error: restaurantError } = await supabase.rpc('create_restaurant', {
+            p_name: restaurantName,
+            p_slug: slug,
+            p_full_name: fullName,
         })
 
-        if (profileError) {
-            toast.error(profileError.message)
+        if (restaurantError) {
+            toast.error(restaurantError.code === '23505'
+                ? 'Un restaurant porte déjà ce nom. Choisissez-en un autre.'
+                : restaurantError.message)
             setLoading(false)
             return
         }

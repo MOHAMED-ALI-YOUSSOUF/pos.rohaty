@@ -23,8 +23,12 @@ import { formatPrice } from '@/lib/formatters'
 import { ORDER_STATUS, ORDER_TYPE, PAYMENT_METHOD, PAYMENT_METHODS } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
 import type { Order, OrderItem } from '@/types'
+import { cancelOrder } from '@/lib/services/orders'
 import { payOrder } from '@/lib/services/payments'
+import { isUncertain, saleErrorMessage } from '@/lib/services/sale-rpc'
 import { printReceipt } from '@/lib/printing/qz'
+import { useConnectionStore } from '@/stores/connection-store'
+import { useCustomerDisplayStore } from '@/stores/customer-display-store'
 
 type OrderRow = Order & { restaurant_tables: { name: string } | null }
 
@@ -43,28 +47,37 @@ function matchesTableQuery(order: OrderRow, q: string) {
 
 export function PosOrdersPanel({
     restaurantId,
-    profileId,
     currency,
     restaurantName,
     receiptPrinterName,
     enabledPaymentMethods,
+    canCash,
+    terminalId,
+    online,
     onBackToCart,
 }: {
     restaurantId: string
-    profileId: string
     currency: string
     restaurantName: string
     receiptPrinterName: string | null
     enabledPaymentMethods: PaymentMethod[]
+    /** Faux pour un serveur : il ne peut ni encaisser ni annuler. */
+    canCash: boolean
+    terminalId: string | null
+    online: boolean
     onBackToCart: () => void
 }) {
     const paymentMethods = PAYMENT_METHODS.filter(({ id }) => enabledPaymentMethods.includes(id))
     const defaultPaymentMethod = paymentMethods[0]?.id ?? PAYMENT_METHOD.CASH
     const [orders, setOrders] = useState<OrderRow[]>([])
     const [loading, setLoading] = useState(true)
+    /** Faux tant qu'aucune liste n'est arrivée : ne jamais afficher « Aucune » sans le savoir. */
+    const [loaded, setLoaded] = useState(false)
     const [view, setView] = useState<'list' | 'pay'>('list')
     const [selected, setSelected] = useState<OrderRow | null>(null)
     const [items, setItems] = useState<OrderItem[]>([])
+    /** Identifie l'encaissement ouvert : gardé pour chaque nouvel essai, il n'est compté qu'une fois. */
+    const [paymentId, setPaymentId] = useState('')
     const [method, setMethod] = useState<PaymentMethod>(defaultPaymentMethod)
     const [received, setReceived] = useState('')
     const [paying, setPaying] = useState(false)
@@ -72,6 +85,7 @@ export function PosOrdersPanel({
     const [cancelNumber, setCancelNumber] = useState<number | null>(null)
     const [cancelling, setCancelling] = useState(false)
     const [tableQuery, setTableQuery] = useState('')
+    const { showOrder, hideOrder, showPayment } = useCustomerDisplayStore()
 
     const loadOrders = useCallback(async () => {
         setLoading(true)
@@ -79,22 +93,43 @@ export function PosOrdersPanel({
         const { data, error } = await supabase
             .from('orders')
             .select(
-                'id, order_number, status, total, order_type, created_at, restaurant_tables(name)'
+                'id, order_number, status, subtotal, discount, total, order_type, created_at, restaurant_tables(name)'
             )
             .eq('restaurant_id', restaurantId)
             .in('status', [ORDER_STATUS.OPEN, ORDER_STATUS.SENT_TO_KITCHEN, ORDER_STATUS.PAID])
             .order('created_at', { ascending: false })
             .limit(40)
 
-        if (error) toast.error(error.message)
-        setOrders((data || []) as OrderRow[])
         setLoading(false)
+        if (error) {
+            toast.error('Liste des commandes indisponible')
+            return
+        }
+        setOrders((data || []) as OrderRow[])
+        setLoaded(true)
     }, [restaurantId])
 
+    // Relue aussi au retour de la connexion.
     useEffect(() => {
+        if (!online) return
         const pending = Promise.resolve().then(loadOrders)
         return () => { void pending }
-    }, [loadOrders])
+    }, [loadOrders, online])
+
+    // L'écran client suit la commande ouverte pour encaissement, puis revient au panier.
+    useEffect(() => {
+        if (!selected) return
+        showOrder({
+            lines: items.map((item) => ({
+                name: item.product_name, quantity: item.quantity,
+                unitPrice: Number(item.unit_price), total: Number(item.total),
+            })),
+            subtotal: Number(selected.subtotal), discount: Number(selected.discount), tax: 0, total: Number(selected.total),
+        })
+    }, [selected, items, showOrder])
+    useEffect(() => {
+        if (selected) return hideOrder
+    }, [selected, hideOrder])
 
     const openOrders = useMemo(
         () =>
@@ -123,6 +158,8 @@ export function PosOrdersPanel({
 
     const startPay = async (order: OrderRow) => {
         setSelected(order)
+        setPaymentId(crypto.randomUUID())
+        setItems([])
         setMethod(defaultPaymentMethod)
         setReceived('')
         setView('pay')
@@ -144,20 +181,35 @@ export function PosOrdersPanel({
         selected.status !== 'PAID' &&
         (method !== 'CASH' || receivedNum >= total)
 
+    /** Sans réponse, l'opération peut être refaite telle quelle ; refusée, la liste affichée n'est plus à jour. */
+    const handleSaleError = (error: unknown, action: string) => {
+        if (isUncertain(error)) {
+            toast.error(`Réponse du serveur non reçue. Appuyez de nouveau sur « ${action} » : l’opération ne sera comptée qu’une fois.`, { duration: 15_000 })
+            void useConnectionStore.getState().check()
+            return
+        }
+        toast.error(saleErrorMessage(error), { duration: 10_000 })
+        setCancelId(null)
+        setView('list')
+        setSelected(null)
+        loadOrders()
+    }
+
     const handlePay = async () => {
         if (!selected || !canPay) return
         setPaying(true)
         const supabase = createClient()
 
         try {
-            await payOrder(supabase, { restaurantId, profileId, orderId: selected.id, total, method, receivedAmount: receivedNum, changeAmount: change })
+            await payOrder(supabase, { paymentId, orderId: selected.id, method, received: method === PAYMENT_METHOD.CASH ? receivedNum : null, terminalId })
         } catch (error: unknown) {
-            toast.error(error instanceof Error ? error.message : 'Erreur encaissement')
+            handleSaleError(error, 'Encaisser')
             setPaying(false)
             return
         }
 
         toast.success(`Commande #${selected.order_number} payée`)
+        showPayment({ total, received: receivedNum, change })
         try {
             await printReceipt(receiptPrinterName, {
                 restaurantName, orderNumber: selected.order_number,
@@ -182,15 +234,10 @@ export function PosOrdersPanel({
     const confirmCancel = async () => {
         if (!cancelId) return
         setCancelling(true)
-        const supabase = createClient()
-        const { error } = await supabase
-            .from('orders')
-            .update({ status: 'CANCELLED' })
-            .eq('id', cancelId)
-            .in('status', ['OPEN', 'SENT_TO_KITCHEN'])
-
-        if (error) {
-            toast.error(error.message)
+        try {
+            await cancelOrder(createClient(), cancelId)
+        } catch (error: unknown) {
+            handleSaleError(error, 'Confirmer')
             setCancelling(false)
             return
         }
@@ -289,7 +336,7 @@ export function PosOrdersPanel({
                 <div className="p-3 border-t space-y-2 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                     <Button
                         className="w-full h-12 font-semibold"
-                        disabled={!canPay || paying}
+                        disabled={!online || !canPay || paying}
                         onClick={handlePay}
                     >
                         <CreditCard className="mr-2 h-4 w-4" />
@@ -298,6 +345,7 @@ export function PosOrdersPanel({
                     <Button
                         variant="ghost"
                         className="w-full text-destructive"
+                        disabled={!online}
                         onClick={() => {
                             setCancelId(selected.id)
                             setCancelNumber(selected.order_number)
@@ -341,10 +389,15 @@ export function PosOrdersPanel({
 
             <div className="flex-1 min-h-0 overflow-y-auto">
                 <div className="p-3 space-y-4">
-                    {loading ? (
+                    {online && loading ? (
                         <p className="text-sm text-muted-foreground text-center py-8">
                             Chargement…
                         </p>
+                    ) : !loaded ? (
+                        <div className="space-y-3 py-8 text-center text-sm text-muted-foreground">
+                            <p>{online ? 'La liste n’a pas pu être chargée.' : 'Liste indisponible hors connexion. Elle s’affichera au retour d’Internet.'}</p>
+                            {online && <Button variant="outline" onClick={loadOrders}>Réessayer</Button>}
+                        </div>
                     ) : (
                         <>
                             <div>
@@ -380,13 +433,14 @@ export function PosOrdersPanel({
                                                     {formatPrice(order.total, currency)}
                                                 </p>
                                                 <div className="flex gap-2">
-                                                    <Button
+                                                    {canCash && <Button
                                                         size="sm"
                                                         className="flex-1"
+                                                        disabled={!online}
                                                         onClick={() => startPay(order)}
                                                     >
                                                         Encaisser
-                                                    </Button>
+                                                    </Button>}
                                                     <Button
                                                         size="sm"
                                                         variant="outline"
@@ -400,17 +454,18 @@ export function PosOrdersPanel({
                                                     >
                                                         <Printer className="h-3.5 w-3.5" />
                                                     </Button>
-                                                    <Button
+                                                    {canCash && <Button
                                                         size="sm"
                                                         variant="ghost"
                                                         className="text-destructive"
+                                                        disabled={!online}
                                                         onClick={() => {
                                                             setCancelId(order.id)
                                                             setCancelNumber(order.order_number)
                                                         }}
                                                     >
                                                         Annuler
-                                                    </Button>
+                                                    </Button>}
                                                 </div>
                                             </div>
                                         ))}

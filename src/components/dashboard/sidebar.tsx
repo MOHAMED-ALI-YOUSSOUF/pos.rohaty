@@ -20,6 +20,7 @@ import {
     Banknote,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { forgetRegister } from '@/lib/offline/cart'
 
 interface SidebarProps {
     restaurantName: string
@@ -169,7 +170,7 @@ export function Sidebar({ restaurantName, fullName, signOutAction }: SidebarProp
 
                 {/* Footer */}
                 <div className="border-t p-2">
-                    <form action={signOutAction}>
+                    <form action={signOutAction} onSubmit={forgetRegister}>
                         <button
                             type="submit"
                             title={collapsed ? 'Déconnexion' : undefined}

@@ -1,0 +1,86 @@
+import { test as base, expect } from '@playwright/test'
+import type { APIRequestContext, BrowserContext, Page } from '@playwright/test'
+import { MOCK_URL } from '../../playwright.config'
+
+type Row = Record<string, unknown>
+type MockState = Record<'orders' | 'order_items' | 'payments' | 'cash_movements' | 'terminals' | 'restaurants' | 'profiles' | 'products' | 'categories' | 'restaurant_tables', Row[]>
+
+/** Coupe Internet et les imprimantes. Renvoie les appels au vrai Supabase, qui doivent rester vides. */
+async function isolate(context: BrowserContext) {
+  const supabaseCalls: string[] = []
+  const isLocal = (url: URL) => ['localhost', '127.0.0.1'].includes(url.hostname)
+  await context.route((url) => !isLocal(url), (route) => {
+    const url = route.request().url()
+    // Les autres domaines sont bloqués sans échec : certains antivirus injectent leur script.
+    if (url.includes('supabase')) supabaseCalls.push(url)
+    return route.abort()
+  })
+  await context.routeWebSocket(/.*/, (socket) => socket.close()) // QZ Tray
+  return supabaseCalls
+}
+const expectIsolated = (calls: string[]) => expect(calls, 'les tests ne doivent jamais appeler le vrai Supabase').toEqual([])
+
+export const test = base.extend<{ mockState: () => Promise<MockState>; otherRegister: BrowserContext }>({
+  // Chaque test repart d'une base neuve, sans accès à Internet ni aux imprimantes.
+  context: async ({ context, request }, provide) => {
+    await request.post(`${MOCK_URL}/__reset`)
+    const calls = await isolate(context)
+    await provide(context)
+    expectIsolated(calls)
+  },
+
+  /** Une seconde caisse : autre navigateur, sans rien de commun avec la première. */
+  otherRegister: async ({ browser, contextOptions }, provide) => {
+    const context = await browser.newContext(contextOptions)
+    const calls = await isolate(context)
+    await provide(context)
+    await context.close()
+    expectIsolated(calls)
+  },
+
+  mockState: async ({ request }, provide) => {
+    await provide(async () => (await request.get(`${MOCK_URL}/__state`)).json())
+  },
+})
+
+export { expect }
+
+/** Modifie la base en administrateur, comme si cela venait d'ailleurs. */
+export const sql = (request: APIRequestContext, query: string) => request.post(`${MOCK_URL}/__sql`, { data: { sql: query } })
+
+/** Exécute l'opération sur le serveur, mais la caisse n'en reçoit jamais la réponse. Une seule fois. */
+export const loseNextResponse = (context: BrowserContext, path: string) =>
+  context.route(`${MOCK_URL}/rest/v1/${path}`, async (route) => { await route.fetch(); await route.abort() }, { times: 1 })
+
+export async function signIn(page: Page, email: string) {
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(email)
+  await page.getByLabel('Mot de passe').fill('mot-de-passe-de-test')
+  await page.getByRole('button', { name: 'Se connecter' }).click()
+}
+
+export async function login(page: Page, email = 'caisse@test.local') {
+  await signIn(page, email)
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+}
+
+export async function openPos(page: Page) {
+  await login(page)
+  await page.goto('/pos')
+  await expect(page.getByText('Resto Test')).toBeVisible()
+}
+
+export const product = (page: Page, name: string) => page.getByRole('main').getByRole('button', { name })
+export const cart = (page: Page) => page.getByRole('complementary').last()
+export const button = (page: Page, name: string) => cart(page).getByRole('button', { name })
+
+export async function chooseTakeaway(page: Page) {
+  await button(page, 'Sélectionner table').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'À emporter' }).click()
+}
+
+export async function payCash(page: Page) {
+  await button(page, 'Encaisser').click()
+  await page.getByRole('dialog').getByRole('spinbutton').fill('10000')
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmer l’encaissement' }).click()
+}

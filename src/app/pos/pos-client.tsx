@@ -1,8 +1,16 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { useOrderStore } from '@/stores/order-store'
+import { useCustomerDisplayStore } from '@/stores/customer-display-store'
+import { useConnectionStore, watchConnection } from '@/stores/connection-store'
+import { saveRegister } from '@/lib/offline/db'
+import { cartSaved } from '@/lib/offline/cart'
+import { useKeptCart } from '@/lib/offline/use-kept-cart'
+import { useTerminal } from '@/lib/offline/use-terminal'
+import { publishCustomerDisplay } from '@/lib/customer-display/publish'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -20,35 +28,40 @@ import {
     Send,
     ShoppingBag,
     LayoutGrid,
-    Utensils,
     CreditCard,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { PosOrdersPanel } from './pos-orders-panel'
 import { CashOutDialog } from './cash-out-dialog'
-import Image from 'next/image'
 import { Input } from '@base-ui/react'
 import { Label } from '@/components/ui/label'
 import { formatPrice } from '@/lib/formatters'
-import { ORDER_STATUS, PAYMENT_METHOD, PAYMENT_METHODS, ORDER_TYPE } from '@/lib/constants'
+import { PAYMENT_METHOD, PAYMENT_METHODS, ORDER_TYPE } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
-import type { PosProps, RestaurantTable } from '@/types'
+import type { PosProps, RestaurantTable, Submission } from '@/types'
 import { createOrder } from '@/lib/services/orders'
-import { payOrder } from '@/lib/services/payments'
+import { isSaleRefusal, isUncertain, saleErrorMessage } from '@/lib/services/sale-rpc'
+import type { SaleReceipt } from '@/lib/services/sale-rpc'
 import { PosHeader } from '@/components/pos/pos-header'
+import { CustomerDisplayDialog } from '@/components/pos/customer-display-dialog'
+import { OfflineBanner } from '@/components/pos/connection-status'
+import { ProductImage } from '@/components/pos/product-image'
 import { CategoryNavigation } from '@/components/pos/category-navigation'
 import { printKitchenTicket, printReceipt } from '@/lib/printing/qz'
 
 
-export function PosClient({ categories, products, tables, profile }: PosProps) {
+/**
+ * `offline` : caisse rouverte sans Internet depuis la copie locale. On y prépare une
+ * commande, mais rien n'est vendu avant le retour du serveur et de ses prix à jour.
+ */
+export function PosClient({ categories, products, tables, profile, offline = false }: PosProps & { offline?: boolean }) {
     const paymentMethods = PAYMENT_METHODS.filter(({ id }) =>
         profile.enabledPaymentMethods.includes(id)
     )
     const defaultPaymentMethod = paymentMethods[0]?.id ?? PAYMENT_METHOD.CASH
     const [selectedCategory, setSelectedCategory] = useState<string | 'all'>('all')
     const [tableDialogOpen, setTableDialogOpen] = useState(false)
-    const [sending, setSending] = useState(false)
     const [mobileTab, setMobileTab] = useState<'products' | 'order'>('products')
     type RightPanel = 'cart' | 'orders' | 'pay'
     const [panel, setPanel] = useState<RightPanel>('cart')
@@ -58,21 +71,44 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
         tableName,
         items,
         note,
+        submission,
         setOrderType,
         setTable,
         addItem,
         updateQuantity,
         removeItem,
         setNote,
+        setSubmission,
         clearOrder,
         getTotal,
     } = useOrderStore()
+    const { showPayment, hidePayment } = useCustomerDisplayStore()
     const [cashOutOpen, setCashOutOpen] = useState(false)
+    const [displayDialogOpen, setDisplayDialogOpen] = useState(false)
     const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
     const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(defaultPaymentMethod)
     const [receivedAmount, setReceivedAmount] = useState('')
-    const [paying, setPaying] = useState(false)
+    /** Vrai tant que la réponse du serveur est attendue. */
+    const [submitting, setSubmitting] = useState(false)
+    const router = useRouter()
 
+    const connected = useConnectionStore((state) => state.online)
+    const online = connected && !offline
+
+    const showOrders = useCallback(() => { setPanel('orders'); setMobileTab('order') }, [])
+    const showCart = useCallback(() => { setPanel('cart'); setMobileTab('order') }, [])
+    const cartReady = useKeptCart({ profileId: profile.id, products, tables, onInterrupted: showCart })
+    const terminal = useTerminal(profile.restaurantId, online)
+    // La base refuse aussi l'encaissement à un serveur ; ici on évite de le lui proposer.
+    const canCash = profile.role !== 'WAITER'
+
+    useEffect(() => publishCustomerDisplay(profile.restaurantId), [profile.restaurantId])
+    useEffect(() => { if (!offline) return watchConnection() }, [offline])
+    // Copie de quoi rouvrir la caisse sans Internet.
+    useEffect(() => {
+        if (offline) return
+        saveRegister({ categories, products, tables, profile }).catch((error) => console.error('Catalogue non conservé', error))
+    }, [offline, categories, products, tables, profile])
 
     const filteredProducts =
         selectedCategory === 'all'
@@ -104,114 +140,97 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
         (paymentMethod !== 'CASH' || receivedNum >= currentTotal)
 
 
-    const handlePayment = async () => {
+    /**
+     * Envoie la vente au serveur. Sans réponse, le panier reste figé et la même vente repart
+     * sous le même identifiant : le serveur rend alors la commande existante, sans doublon.
+     */
+    const submitOrder = async (sale: Submission) => {
+        const total = getTotal()
+        const isRetry = submission !== null
+        setSubmitting(true)
+        // Écrit sur l'appareil avant l'envoi, pour la retrouver si la caisse se ferme entre-temps.
+        setSubmission(sale)
+        await cartSaved()
+
+        let order: SaleReceipt
+        try {
+            order = await createOrder(createClient(), { ...sale, tableId, orderType, note, items, terminalId: terminal?.id ?? null })
+        } catch (error: unknown) {
+            setSubmitting(false)
+            setPaymentDialogOpen(false)
+            if (isUncertain(error)) {
+                void useConnectionStore.getState().check()
+                return
+            }
+            toast.error(saleErrorMessage(error), { duration: 10_000 })
+            // Le premier envoi a peut-être été enregistré : seul un refus de la vente elle-même libère le panier.
+            if (isRetry && !isSaleRefusal(error)) return
+            setSubmission(null)
+            // Prix, produits, tables ou modes de paiement ont pu changer depuis l'ouverture de la caisse.
+            router.refresh()
+            return
+        }
+
+        const received = sale.method === PAYMENT_METHOD.CASH ? sale.received ?? total : total
+        const change = received - total
+        toast.success(`Commande #${order.order_number} ${sale.method ? 'encaissée' : 'envoyée'}`)
+        if (sale.method) showPayment({ total, received, change })
+
+        // Avant l'impression : une caisse fermée entre-temps ne doit pas retrouver un panier déjà vendu.
+        clearOrder()
+        setPaymentDialogOpen(false)
+        setSubmitting(false)
+        showOrders()
+
+        const ticket = {
+            restaurantName: profile.restaurantName, orderNumber: order.order_number,
+            tableLabel: orderType === ORDER_TYPE.TAKEAWAY ? 'À emporter' : tableName || 'Table', createdAt: order.created_at, note,
+        }
+        try {
+            if (sale.method) {
+                await printReceipt(profile.receiptPrinterName, {
+                    ...ticket, items: items.map(item => ({ name: item.productName, quantity: item.quantity, unitPrice: item.unitPrice, total: item.unitPrice * item.quantity, note: item.note })),
+                    currency: profile.currency, subtotal: total, discount: 0, total, paymentMethod: sale.method, receivedAmount: received, changeAmount: change,
+                })
+                toast.success('Ticket client imprimé')
+            } else {
+                await printKitchenTicket(profile.kitchenPrinterName, { ...ticket, items: items.map(item => ({ name: item.productName, quantity: item.quantity, note: item.note })) })
+                toast.success('Ticket cuisine imprimé')
+            }
+        } catch (error: unknown) {
+            toast.error(sale.method ? 'Paiement enregistré, mais impression du reçu impossible.' : 'Commande enregistrée, mais impression cuisine impossible.')
+            console.error(error)
+            window.open(`/print/${sale.method ? 'receipt' : 'kitchen'}/${order.id}`, '_blank', 'noopener,width=420,height=720')
+        }
+    }
+
+    /** Nouvelle vente (`method` nul : cuisine). Un double appui ne crée pas deux identifiants. */
+    const startSale = (method: PaymentMethod | null) => {
+        if (useOrderStore.getState().submission) return
         if (items.length === 0) {
             toast.error('Ajoutez au moins un produit')
             return
         }
-
         if (orderType === 'DINE_IN' && !tableId) {
             toast.error('Sélectionnez une table')
             setPaymentDialogOpen(false)
             setTableDialogOpen(true)
             return
         }
-
-        if (!canPay) {
+        if (method && !canPay) {
             toast.error('Montant reçu insuffisant')
             return
         }
-
-        setPaying(true)
-
-        const supabase = createClient()
-        const total = getTotal()
-
-        let order
-        try {
-            order = await createOrder(supabase, { restaurantId: profile.restaurantId, profileId: profile.id, tableId, orderType, status: ORDER_STATUS.PAID, total, note, items })
-            await payOrder(supabase, { restaurantId: profile.restaurantId, profileId: profile.id, orderId: order.id, total, method: paymentMethod, receivedAmount: receivedNum, changeAmount: change })
-        } catch (error: unknown) {
-            toast.error(error instanceof Error ? error.message : 'Erreur création commande')
-            setPaying(false)
-            return
-        }
-
-        toast.success(`Commande #${order.order_number} encaissée`)
-
-        try {
-            await printReceipt(profile.receiptPrinterName, {
-                restaurantName: profile.restaurantName, orderNumber: order.order_number,
-                tableLabel: orderType === ORDER_TYPE.TAKEAWAY ? 'À emporter' : tableName || 'Table', createdAt: order.created_at,
-                note, items: items.map(item => ({ name: item.productName, quantity: item.quantity, unitPrice: item.unitPrice, total: item.unitPrice * item.quantity, note: item.note })),
-                currency: profile.currency, subtotal: total, discount: 0, total, paymentMethod, receivedAmount: paymentMethod === PAYMENT_METHOD.CASH ? receivedNum : total, changeAmount: paymentMethod === PAYMENT_METHOD.CASH ? change : 0,
-            })
-            toast.success('Ticket client imprimé')
-        } catch (error: unknown) {
-            toast.error('Paiement enregistré, mais impression du reçu impossible.')
-            console.error(error)
-            window.open(`/print/receipt/${order.id}`, '_blank', 'noopener,width=420,height=720')
-        }
-
-        // 5. Nettoyer
-        clearOrder()
-        setPaymentDialogOpen(false)
-        setReceivedAmount('')
-        setPaymentMethod(defaultPaymentMethod)
-        setPaying(false)
-
-        setMobileTab('order')
-        setPanel('orders')
-    }
-
-    const handleSendToKitchen = async () => {
-        if (items.length === 0) {
-            toast.error('Ajoutez au moins un produit')
-            return
-        }
-        if (orderType === 'DINE_IN' && !tableId) {
-            toast.error('Sélectionnez une table')
-            setTableDialogOpen(true)
-            return
-        }
-
-        setSending(true)
-        const supabase = createClient()
-        const total = getTotal()
-
-        let order
-        try {
-            order = await createOrder(supabase, { restaurantId: profile.restaurantId, profileId: profile.id, tableId, orderType, status: ORDER_STATUS.SENT_TO_KITCHEN, total, note, items })
-        } catch (error: unknown) {
-            toast.error(error instanceof Error ? error.message : 'Erreur création commande')
-            setSending(false)
-            return
-        }
-
-        toast.success(`Commande #${order.order_number} envoyée`)
-        clearOrder()
-        setSending(false)
-        setMobileTab('order')
-        setPanel('orders')
-        try {
-            await printKitchenTicket(profile.kitchenPrinterName, {
-                restaurantName: profile.restaurantName, orderNumber: order.order_number,
-                tableLabel: orderType === ORDER_TYPE.TAKEAWAY ? 'À emporter' : tableName || 'Table', createdAt: order.created_at,
-                note, items: items.map(item => ({ name: item.productName, quantity: item.quantity, note: item.note })),
-            })
-            toast.success('Ticket cuisine imprimé')
-        } catch (error: unknown) {
-            toast.error('Commande enregistrée, mais impression cuisine impossible.')
-            console.error(error)
-            window.open(`/print/kitchen/${order.id}`, '_blank', 'noopener,width=420,height=720')
-        }
+        void submitOrder({ orderId: crypto.randomUUID(), method, received: method === PAYMENT_METHOD.CASH ? receivedNum : null })
     }
 
     return (
         <div className="h-[100dvh] flex flex-col bg-muted/30">
-            <PosHeader restaurantName={profile.restaurantName} fullName={profile.fullName} panel={panel} items={items}
-                onShowOrders={() => { setPanel('orders'); setMobileTab('order') }} onShowCart={() => setPanel('cart')}
-                onOpenCashOut={() => setCashOutOpen(true)} onToggleMobileTab={() => setMobileTab(mobileTab === 'order' ? 'products' : 'order')} />
+            <PosHeader restaurantName={profile.restaurantName} fullName={profile.fullName} role={profile.role} terminalNumber={terminal?.number ?? null} online={online} panel={panel} items={items}
+                onShowOrders={showOrders} onShowCart={() => setPanel('cart')}
+                onOpenCashOut={() => setCashOutOpen(true)} onOpenCustomerDisplay={() => setDisplayDialogOpen(true)} onToggleMobileTab={() => setMobileTab(mobileTab === 'order' ? 'products' : 'order')} />
+
+            <OfflineBanner online={online} />
 
             {/* Corps */}
             <div className="flex-1 min-h-0 flex overflow-hidden">
@@ -237,7 +256,9 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                                 {filteredProducts.map((product) => (
                                     <button
                                         key={product.id}
+                                        disabled={!cartReady || !!submission}
                                         onClick={() => {
+                                            hidePayment()
                                             addItem({
                                                 productId: product.id,
                                                 productName: product.name,
@@ -248,23 +269,10 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                                                 toast.success(product.name, { duration: 800 })
                                             }
                                         }}
-                                        className="product-card p-3 text-left active:scale-[0.97] transition-all"
+                                        className={cn('product-card p-3 text-left active:scale-[0.97] transition-all', submission && 'pointer-events-none opacity-50')}
                                     >
                                         <div className="w-full aspect-square overflow-hidden rounded-md mb-2">
-                                            {product.image_url ? (
-                                                <Image
-                                                    src={product.image_url}
-                                                    alt={product.name}
-                                                    width={100}
-                                                    height={100}
-                                                    className="w-full h-full object-cover"
-                                                    unoptimized
-                                                />
-                                            ) : (
-                                                <div className="w-full h-full bg-muted flex items-center justify-center">
-                                                    <Utensils className="h-8 w-8 text-muted-foreground" />
-                                                </div>
-                                            )}
+                                            <ProductImage url={product.image_url} name={product.name} />
                                         </div>
 
 
@@ -297,11 +305,13 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                     {panel === 'orders' ? (
                         <PosOrdersPanel
                             restaurantId={profile.restaurantId}
-                            profileId={profile.id}
                             currency={profile.currency}
                             restaurantName={profile.restaurantName}
                             receiptPrinterName={profile.receiptPrinterName}
                             enabledPaymentMethods={profile.enabledPaymentMethods}
+                            canCash={canCash}
+                            terminalId={terminal?.id ?? null}
+                            online={online}
                             onBackToCart={() => {
                                 setPanel('cart')
                             }}
@@ -327,6 +337,7 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                                 <Button
                                     variant="outline"
                                     className="w-full justify-start"
+                                    disabled={!!submission}
                                     onClick={() => setTableDialogOpen(true)}
                                 >
                                     {orderType === 'TAKEAWAY'
@@ -345,7 +356,7 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                                         </p>
                                     </div>
                                 ) : (
-                                    <div className="p-3 space-y-3">
+                                    <fieldset disabled={!!submission} className="p-3 space-y-3">
                                         {items.map((item) => (
                                             <div
                                                 key={item.productId}
@@ -403,7 +414,7 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                                             rows={2}
                                             className="text-sm"
                                         />
-                                    </div>
+                                    </fieldset>
                                 )}
                             </ScrollArea>
 
@@ -414,30 +425,44 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                                         {formatPrice(getTotal(), profile.currency)}
                                     </span>
                                 </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <Button
-                                        className="h-12 text-sm font-semibold"
-                                        disabled={items.length === 0 || sending || paying}
-                                        onClick={handleSendToKitchen}
-                                    >
-                                        <Send className="mr-2 h-4 w-4" />
-                                        {sending ? 'Envoi...' : 'Cuisine'}
-                                    </Button>
+                                {submission && !submitting ? (
+                                    <div role="alert" className="space-y-3 rounded-lg border border-amber-300 bg-amber-100 p-3 text-sm text-amber-950">
+                                        <p>
+                                            <strong>Réponse du serveur non reçue.</strong> Cette commande est peut-être déjà enregistrée.
+                                            Vérifiez-la avant de continuer : elle ne sera pas comptée deux fois.
+                                        </p>
+                                        <Button className="h-12 w-full font-semibold" disabled={!online} onClick={() => submitOrder(submission)}>
+                                            Vérifier la commande
+                                        </Button>
+                                    </div>
+                                ) : (
+                                    <div className={cn('grid gap-2', canCash && 'grid-cols-2')}>
+                                        <Button
+                                            className="h-12 text-sm font-semibold"
+                                            disabled={!online || items.length === 0 || submitting}
+                                            onClick={() => startSale(null)}
+                                        >
+                                            <Send className="mr-2 h-4 w-4" />
+                                            {submission && !submission.method ? 'Envoi...' : 'Cuisine'}
+                                        </Button>
 
-                                    <Button
-                                        variant="default"
-                                        className="h-12 text-sm font-semibold"
-                                        disabled={items.length === 0 || sending || paying}
-                                        onClick={() => {
-                                            setPaymentMethod('CASH')
-                                            setReceivedAmount('')
-                                            setPaymentDialogOpen(true)
-                                        }}
-                                    >
-                                        <CreditCard className="mr-2 h-4 w-4" />
-                                        Encaisser
-                                    </Button>
-                                </div>
+                                        {canCash && (
+                                            <Button
+                                                variant="default"
+                                                className="h-12 text-sm font-semibold"
+                                                disabled={!online || items.length === 0 || submitting}
+                                                onClick={() => {
+                                                    setPaymentMethod(defaultPaymentMethod)
+                                                    setReceivedAmount('')
+                                                    setPaymentDialogOpen(true)
+                                                }}
+                                            >
+                                                <CreditCard className="mr-2 h-4 w-4" />
+                                                Encaisser
+                                            </Button>
+                                        )}
+                                    </div>
+                                )}
                             </div>
                         </>
                     )}
@@ -577,23 +602,25 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                         </div>
                     </div>
 
+                    {!online && <p role="alert" className="text-sm text-destructive">Hors connexion : l’encaissement reprendra au retour d’Internet.</p>}
+
                     <DialogFooter className="gap-2 sm:gap-2">
                         <Button
                             variant="outline"
                             onClick={() => setPaymentDialogOpen(false)}
-                            disabled={paying}
+                            disabled={submitting}
                         >
                             Annuler
                         </Button>
 
                         <Button
                             className="flex-1"
-                            disabled={!canPay || paying}
-                            onClick={handlePayment}
+                            disabled={!online || !canPay || submitting}
+                            onClick={() => startSale(paymentMethod)}
                         >
                             <CreditCard className="mr-2 h-4 w-4" />
 
-                            {paying
+                            {submitting
                                 ? 'Encaissement...'
                                 : 'Confirmer l’encaissement'}
                         </Button>
@@ -606,7 +633,9 @@ export function PosClient({ categories, products, tables, profile }: PosProps) {
                 restaurantId={profile.restaurantId}
                 profileId={profile.id}
                 currency={profile.currency}
+                online={online}
             />
+            <CustomerDisplayDialog open={displayDialogOpen} onOpenChange={setDisplayDialogOpen} />
         </div>
     )
 }
