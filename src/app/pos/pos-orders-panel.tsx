@@ -25,17 +25,17 @@ import { DiscountRow } from '@/components/pos/discount-dialog'
 import { WaitingSales } from '@/components/pos/waiting-sales'
 import { ORDER_STATUS, ORDER_TYPE, PAYMENT_METHOD, PAYMENT_METHODS } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
-import type { PosOrder } from '@/types'
-import { addOfflinePayment, forgetOpenOrder, OfflineSaleError, readOpenOrders } from '@/lib/offline/db'
+import type { Payment, PosOrder } from '@/types'
+import { addOfflinePayment, forgetOpenOrder, OfflineSaleError, paymentOf, readOpenOrders } from '@/lib/offline/db'
 import { fetchOrders, isOpen } from '@/lib/offline/orders'
 import { offlineSaleAdded } from '@/lib/offline/sync'
 import { orderLabel } from '@/lib/order-label'
 import { cancelOrder } from '@/lib/services/orders'
 import { payOrder } from '@/lib/services/payments'
 import { isUncertain, saleErrorMessage } from '@/lib/services/sale-rpc'
-import { printReceipt } from '@/lib/printing/qz'
-import { openTicket } from '@/lib/printing/ticket'
-import type { TicketRef } from '@/lib/printing/ticket'
+import { printKitchenTicket, printReceipt } from '@/lib/printing/qz'
+import { kitchenTicketOf, lastPayment, receiptOf } from '@/lib/printing/ticket'
+import type { PrintTicket } from '@/lib/printing/use-print-ticket'
 import { useConnectionStore } from '@/stores/connection-store'
 import { useCustomerDisplayStore } from '@/stores/customer-display-store'
 import { useOfflineSalesStore } from '@/stores/offline-sales-store'
@@ -78,6 +78,7 @@ export function PosOrdersPanel({
     currency,
     restaurantName,
     receiptPrinterName,
+    kitchenPrinterName,
     enabledPaymentMethods,
     maxDiscount,
     cashDrawer,
@@ -85,6 +86,7 @@ export function PosOrdersPanel({
     sellerId,
     terminalId,
     online,
+    printing,
     onPrint,
     onBackToCart,
 }: {
@@ -92,6 +94,7 @@ export function PosOrdersPanel({
     currency: string
     restaurantName: string
     receiptPrinterName: string | null
+    kitchenPrinterName: string | null
     enabledPaymentMethods: PaymentMethod[]
     /** Remise maximale de ce compte, en %. */
     maxDiscount: number
@@ -101,7 +104,8 @@ export function PosOrdersPanel({
     sellerId: string
     terminalId: string | null
     online: boolean
-    onPrint: (ticket: TicketRef, label: string, print: () => Promise<void>) => Promise<void>
+    printing: boolean
+    onPrint: PrintTicket
     onBackToCart: () => void
 }) {
     const paymentMethods = PAYMENT_METHODS.filter(({ id }) => enabledPaymentMethods.includes(id))
@@ -214,6 +218,14 @@ export function PosOrdersPanel({
         selected.status !== 'PAID' &&
         (method !== 'CASH' || receivedNum >= total)
 
+    const printKitchenOf = (order: PosOrder, kept: boolean) =>
+        onPrint({ kind: 'kitchen', orderId: order.id, kept }, orderLabel(order), async () =>
+            printKitchenTicket(kitchenPrinterName, kitchenTicketOf(order, restaurantName)))
+    /** `openDrawer` : seulement quand l'argent vient d'être reçu, jamais pour une réimpression. */
+    const printReceiptOf = (order: PosOrder, payment: Payment | null, kept: boolean, openDrawer = false) =>
+        onPrint({ kind: 'receipt', orderId: order.id, kept }, orderLabel(order), async () =>
+            printReceipt(receiptPrinterName, { ...receiptOf(order, payment, { restaurantName, currency }), openDrawer }))
+
     /** Sans réponse, l'opération peut être refaite telle quelle ; refusée, la liste affichée n'est plus à jour. */
     const handleSaleError = (error: unknown, action: string) => {
         if (isUncertain(error)) {
@@ -257,13 +269,7 @@ export function PosOrdersPanel({
 
         toast.success(`Commande ${label} payée${kept ? ' hors connexion' : ''}`)
         showPayment({ total, received: receivedAmount, change })
-        void onPrint({ kind: 'receipt', orderId: selected.id, kept }, label, () => printReceipt(receiptPrinterName, {
-            restaurantName, orderLabel: label,
-            tableLabel: selected.order_type === ORDER_TYPE.TAKEAWAY ? 'À emporter' : selected.restaurant_tables?.name || 'Table', createdAt: selected.created_at,
-            items: selected.order_items.map(item => ({ name: item.product_name, quantity: item.quantity, unitPrice: item.unit_price, total: item.total, note: item.note })),
-            currency, subtotal, discount, total, paymentMethod: method,
-            receivedAmount, changeAmount: change, openDrawer: cashDrawer && method === PAYMENT_METHOD.CASH,
-        }))
+        void printReceiptOf({ ...selected, discount, total }, { method, amount: total, received_amount: receivedAmount, change_amount: change }, kept, cashDrawer && method === PAYMENT_METHOD.CASH)
         setPaying(false)
         setView('list')
         setSelected(null)
@@ -402,7 +408,8 @@ export function PosOrdersPanel({
 
             <div className="flex-1 min-h-0 overflow-y-auto">
                 <div className="p-3 space-y-4">
-                    <WaitingSales currency={currency} canCash={canCash} />
+                    <WaitingSales currency={currency} canCash={canCash} printing={printing}
+                        onPrint={(sale) => void (sale.received === null ? printKitchenOf(sale.ticket, true) : printReceiptOf(sale.ticket, paymentOf(sale), true))} />
                     {loading && !loaded ? (
                         <p className="text-sm text-muted-foreground text-center py-8">
                             Chargement…
@@ -462,7 +469,8 @@ export function PosOrdersPanel({
                                                         size="touch"
                                                         variant="outline"
                                                         aria-label="Imprimer le ticket cuisine"
-                                                        onClick={() => openTicket({ kind: 'kitchen', orderId: order.id, kept: isKeptHere(order) })}
+                                                        disabled={printing}
+                                                        onClick={() => void printKitchenOf(order, isKeptHere(order))}
                                                     >
                                                         <Printer className="h-3.5 w-3.5" />
                                                     </Button>
@@ -510,7 +518,8 @@ export function PosOrdersPanel({
                                                 <Button
                                                     size="touch"
                                                     variant="outline"
-                                                    onClick={() => openTicket({ kind: 'receipt', orderId: order.id, kept: false })}
+                                                    disabled={printing}
+                                                    onClick={() => void printReceiptOf(order, lastPayment(order), false)}
                                                 >
                                                     Ticket
                                                 </Button>

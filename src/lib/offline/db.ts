@@ -284,6 +284,10 @@ export async function readSales() {
     return (await openDatabase()).getAll('sales')
 }
 
+/** Paiement constaté par une vente gardée ici ; `null` : commande à payer. */
+export const paymentOf = ({ method, received, total }: OfflineSale) =>
+    method === null || received === null ? null : { method, amount: total, received_amount: received, change_amount: received - total }
+
 /** Commande gardée ici, et son encaissement s'il a eu lieu. `null` si elle n'est plus sur cet appareil. */
 export async function readTicket(restaurantId: string, orderId: string) {
     const db = await openDatabase()
@@ -292,8 +296,7 @@ export async function readTicket(restaurantId: string, orderId: string) {
     const order = sales.at(-1)?.ticket ?? await db.get('openOrders', orderId)
     if (order?.restaurant_id !== restaurantId) return null
     const paid = sales.find(({ received }) => received !== null)
-    const payment = paid && { method: paid.method!, amount: paid.total, received_amount: paid.received, change_amount: paid.received! - paid.total }
-    return { ...order, payment: payment ?? null }
+    return { ...order, payment: paid ? paymentOf(paid) : null }
 }
 
 /** À n'appeler qu'après la confirmation du serveur. */

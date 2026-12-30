@@ -21,7 +21,7 @@ export default async function DashboardOrdersPage({ searchParams }: { searchPara
 
     const { data: profile } = await supabase
         .from('profiles')
-        .select('restaurant_id, restaurants(currency)')
+        .select('restaurant_id, restaurants(name, currency, receipt_printer_name)')
         .eq('user_id', user.id)
         .single()
 
@@ -47,6 +47,8 @@ export default async function DashboardOrdersPage({ searchParams }: { searchPara
             <OrdersHistoryClient
                 key={`${range.from.toISOString()}-${range.to.toISOString()}-${status}`}
                 orders={orders || []}
+                restaurantName={restaurant?.name || 'RESTAURANT'}
+                receiptPrinterName={restaurant?.receipt_printer_name || null}
                 currency={restaurant?.currency || 'FDJ'}
                 status={status}
                 period={range.period}

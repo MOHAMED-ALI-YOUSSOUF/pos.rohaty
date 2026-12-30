@@ -8,6 +8,9 @@ export interface ThermalItem { name: string; quantity: number; unitPrice?: numbe
 export interface KitchenTicketData { restaurantName: string; orderLabel: string; tableLabel: string; createdAt?: string; note?: string | null; items: ThermalItem[] }
 export interface ReceiptTicketData extends KitchenTicketData { currency: string; subtotal: number; discount: number; total: number; paymentMethod: PaymentMethod; receivedAmount: number; changeAmount: number; openDrawer?: boolean }
 
+/** Ticket que l'imprimante ne pourra jamais sortir : seul le navigateur le peut. */
+export class BrowserOnlyError extends Error {}
+
 /** Un rouleau de 80 mm reçoit 42 ou 48 caractères par ligne selon l'imprimante : 42 tient sur toutes. */
 const WIDTH = 42
 const DIVIDER = '-'.repeat(WIDTH)
@@ -30,7 +33,7 @@ const printable = (value: string) =>
 
 /** Refuse le texte qui disparaîtrait en entier, en arabe par exemple : le ticket du navigateur, lui, sait l'écrire. */
 function readable(value: string) {
-    if (/[\p{L}\p{N}]/u.test(value) && !/\w/.test(printable(value))) throw new Error(`« ${value} » ne peut pas s’écrire sur une imprimante thermique. Imprimez le ticket du navigateur.`)
+    if (/[\p{L}\p{N}]/u.test(value) && !/\w/.test(printable(value))) throw new BrowserOnlyError(`« ${value} » ne peut pas s’écrire sur une imprimante thermique. Imprimez le ticket du navigateur.`)
     return value
 }
 

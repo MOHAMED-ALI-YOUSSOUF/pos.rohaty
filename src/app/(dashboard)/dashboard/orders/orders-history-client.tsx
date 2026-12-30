@@ -22,6 +22,10 @@ import {
 } from '@/components/ui/select'
 import { formatPrice } from '@/lib/formatters'
 import { ORDER_STATUS_LABEL, PAYMENT_METHOD_LABEL } from '@/lib/constants'
+import { fetchOrder } from '@/lib/offline/orders'
+import { printReceipt } from '@/lib/printing/qz'
+import { lastPayment, receiptOf } from '@/lib/printing/ticket'
+import { usePrintTicket } from '@/lib/printing/use-print-ticket'
 import { PeriodFilter } from '@/components/dashboard/period-filter'
 import type { HistoryPeriod } from '@/lib/date-range'
 
@@ -44,6 +48,8 @@ type Order = {
 
 export function OrdersHistoryClient({
     orders,
+    restaurantName,
+    receiptPrinterName,
     currency,
     status,
     period,
@@ -51,6 +57,8 @@ export function OrdersHistoryClient({
     to,
 }: {
     orders: Order[]
+    restaurantName: string
+    receiptPrinterName: string | null
     currency: string
     status: string
     period: HistoryPeriod
@@ -60,6 +68,11 @@ export function OrdersHistoryClient({
     const router = useRouter()
     const pathname = usePathname()
     const searchParams = useSearchParams()
+    const { printing, printTicket } = usePrintTicket()
+    const printOrder = (order: Order) => printTicket({ kind: 'receipt', orderId: order.id, kept: false }, `#${order.order_number}`, async () => {
+        const paid = await fetchOrder(order.id)
+        return printReceipt(receiptPrinterName, receiptOf(paid, lastPayment(paid), { restaurantName, currency }))
+    })
     const setStatus = (value: string) => {
         const params = new URLSearchParams(searchParams.toString())
         if (value === 'all') params.delete('status'); else params.set('status', value)
@@ -172,10 +185,8 @@ export function OrdersHistoryClient({
                                             </TableCell>
                                             <TableCell className="text-right">
                                                 {order.status === 'PAID' ? (
-                                                    <Button variant="ghost" size="sm" >
-                                                        <Link href={`/print/receipt/${order.id}`}>
-                                                            Ticket
-                                                        </Link>
+                                                    <Button variant="ghost" size="sm" disabled={printing} onClick={() => void printOrder(order)}>
+                                                        Ticket
                                                     </Button>
                                                 ) : order.status !== 'CANCELLED' ? (
                                                     <Button variant="ghost" size="sm" >
