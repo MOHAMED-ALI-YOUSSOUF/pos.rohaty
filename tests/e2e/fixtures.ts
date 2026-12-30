@@ -1,4 +1,7 @@
-import { test as base, expect } from '@playwright/test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium, test as base, expect } from '@playwright/test'
 import type { APIRequestContext, BrowserContext, Page, WebSocketRoute } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
 import { IDS } from './ids'
@@ -21,7 +24,12 @@ async function isolate(context: BrowserContext) {
 }
 const expectIsolated = (calls: string[]) => expect(calls, 'les tests ne doivent jamais appeler le vrai Supabase').toEqual([])
 
-export const test = base.extend<{ mockState: () => Promise<MockState>; otherRegister: BrowserContext }>({
+interface InstalledApp {
+  /** Ouvre le navigateur sur le profil de cette caisse. `asApp` : cette page seule dans sa fenêtre, sans barre d'adresse. */
+  start: (options?: { asApp?: string; offline?: boolean }) => Promise<BrowserContext>
+}
+
+export const test = base.extend<{ mockState: () => Promise<MockState>; otherRegister: BrowserContext; installedApp: InstalledApp }>({
   // Chaque test repart d'une base neuve, sans accès à Internet ni aux imprimantes.
   context: async ({ context, request }, provide) => {
     await request.post(`${MOCK_URL}/__reset`)
@@ -37,6 +45,25 @@ export const test = base.extend<{ mockState: () => Promise<MockState>; otherRegi
     await provide(context)
     await context.close()
     expectIsolated(calls)
+  },
+
+  /** Un navigateur entier, dont le profil reste sur le disque quand il se ferme. Il est effacé à la fin de l'essai. */
+  installedApp: async ({ request, channel, baseURL }, provide) => {
+    await request.post(`${MOCK_URL}/__reset`)
+    const profile = await mkdtemp(join(tmpdir(), 'rohaty-caisse-'))
+    const calls: string[][] = []
+    let running: BrowserContext | undefined
+    await provide({
+      start: async ({ asApp, offline } = {}) => {
+        await running?.close()
+        running = await chromium.launchPersistentContext(profile, { channel, offline, args: asApp ? [`--app=${baseURL}${asApp}`] : [] })
+        calls.push(await isolate(running))
+        return running
+      },
+    })
+    await running?.close()
+    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    expectIsolated(calls.flat())
   },
 
   mockState: async ({ request }, provide) => {

@@ -122,20 +122,24 @@ async function rpc(userId, name, args) {
   return result
 }
 
-function createSession(user) {
+/** Sessions ouvertes : une par appareil connecté, comme dans Supabase Auth. */
+const sessions = new Map()
+
+function createSession(user, id = randomUUID()) {
+  sessions.set(id, user.id)
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const expiresAt = Math.floor(Date.now() / 1000) + 3600
   return {
-    access_token: `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub: user.id, exp: expiresAt })}.${encode('test')}`,
-    token_type: 'bearer', expires_in: 3600, expires_at: expiresAt, refresh_token: `refresh-${user.id}`, user,
+    access_token: `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ sub: user.id, session_id: id, exp: expiresAt })}.${encode('test')}`,
+    token_type: 'bearer', expires_in: 3600, expires_at: expiresAt, refresh_token: `refresh-${id}`, user,
   }
 }
 
-/** Compte désigné par le jeton de la requête, comme le ferait Supabase Auth. */
-function userFromToken(request) {
+/** Compte et session désignés par le jeton de la requête, comme le ferait Supabase Auth. */
+function readToken(request) {
   const payload = request.headers.authorization?.split('.')[1]
-  const id = payload && JSON.parse(Buffer.from(payload, 'base64url').toString()).sub
-  return USERS.find((user) => user.id === id)
+  const { sub, session_id } = payload ? JSON.parse(Buffer.from(payload, 'base64url').toString()) : {}
+  return { user: USERS.find((user) => user.id === sub), session: session_id }
 }
 
 async function handle(request, url) {
@@ -143,7 +147,7 @@ async function handle(request, url) {
   for await (const chunk of request) chunks.push(chunk)
   const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null
 
-  if (url.pathname === '/__reset') { await db.exec(SEED); USERS = [...SEED_USERS]; return [200, {}] }
+  if (url.pathname === '/__reset') { await db.exec(SEED); USERS = [...SEED_USERS]; sessions.clear(); return [200, {}] }
   if (url.pathname === '/__sql') return [200, (await db.query(body.sql, body.params)).rows]
   if (url.pathname === '/__state') {
     const state = {}
@@ -161,14 +165,24 @@ async function handle(request, url) {
     return [200, createSession(user)]
   }
   if (url.pathname === '/auth/v1/token') {
-    const user = url.searchParams.get('grant_type') === 'refresh_token'
-      ? USERS.find(({ id }) => body.refresh_token === `refresh-${id}`)
-      : USERS.find(({ email }) => body.email === email && body.password === PASSWORD)
+    if (url.searchParams.get('grant_type') === 'refresh_token') {
+      const session = body.refresh_token.replace('refresh-', '')
+      const user = USERS.find(({ id }) => id === sessions.get(session))
+      return user ? [200, createSession(user, session)] : [400, { code: 'refresh_token_not_found', message: 'Invalid Refresh Token: Refresh Token Not Found' }]
+    }
+    const user = USERS.find(({ email }) => body.email === email && body.password === PASSWORD)
     return user ? [200, createSession(user)] : [400, { code: 'invalid_credentials', message: 'Invalid login credentials' }]
   }
-  const user = userFromToken(request)
-  if (url.pathname === '/auth/v1/user') return user ? [200, user] : [401, { code: 'bad_jwt', message: 'invalid JWT' }]
-  if (url.pathname === '/auth/v1/logout') return [204]
+  const { user, session } = readToken(request)
+  if (url.pathname === '/auth/v1/user') {
+    if (!user) return [401, { code: 'bad_jwt', message: 'invalid JWT' }]
+    return sessions.has(session) ? [200, user] : [403, { code: 'session_not_found', message: 'Session from session_id claim in JWT does not exist' }]
+  }
+  if (url.pathname === '/auth/v1/logout') {
+    const everywhere = url.searchParams.get('scope') !== 'local'
+    for (const [id, owner] of sessions) if (id === session || (everywhere && owner === user?.id)) sessions.delete(id)
+    return [204]
+  }
 
   const userId = user?.id ?? null
   const functionName = url.pathname.match(/^\/rest\/v1\/rpc\/(\w+)$/)?.[1]
