@@ -33,6 +33,9 @@ type Order = {
     synced_at?: string | null
     status: string
     order_type: string
+    discount: number
+    /** Qui a accordé la remise. */
+    profiles: { full_name: string } | null
     total: number
     created_at: string
     restaurant_tables: { name: string } | { name: string }[] | null
@@ -148,6 +151,11 @@ export function OrdersHistoryClient({
                                             </TableCell>
                                             <TableCell className="text-right font-medium">
                                                 {formatPrice(order.total, currency)}
+                                                {Number(order.discount) > 0 && (
+                                                    <p className="text-xs font-normal text-muted-foreground">
+                                                        Remise {formatPrice(order.discount, currency)}{order.profiles && `, ${order.profiles.full_name}`}
+                                                    </p>
+                                                )}
                                             </TableCell>
                                             <TableCell className="text-right text-sm text-muted-foreground">
                                                 {new Date(order.created_at).toLocaleString('fr-FR', {

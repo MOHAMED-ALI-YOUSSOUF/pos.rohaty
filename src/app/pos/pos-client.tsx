@@ -38,10 +38,9 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { PosOrdersPanel } from './pos-orders-panel'
 import { CashOutDialog } from './cash-out-dialog'
-import { Input } from '@base-ui/react'
-import { Label } from '@/components/ui/label'
+import { cartAmounts, discountLimit } from '@/lib/discount'
 import { formatPrice } from '@/lib/formatters'
-import { PAYMENT_METHOD, PAYMENT_METHODS, ORDER_TYPE } from '@/lib/constants'
+import { PAYMENT_METHOD, ORDER_TYPE } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
 import type { PosProps, RestaurantTable, Submission } from '@/types'
 import { createOrder } from '@/lib/services/orders'
@@ -49,12 +48,16 @@ import { isSaleRefusal, isUncertain, saleErrorMessage } from '@/lib/services/sal
 import type { SaleReceipt } from '@/lib/services/sale-rpc'
 import { PosHeader } from '@/components/pos/pos-header'
 import { CustomerDisplayDialog } from '@/components/pos/customer-display-dialog'
-import { OfflineBanner, OfflinePaymentHint } from '@/components/pos/connection-status'
+import { DiscountRow } from '@/components/pos/discount-dialog'
+import { PaymentDialog } from '@/components/pos/payment-dialog'
+import { QuantityButton } from '@/components/pos/quantity-dialog'
+import { OfflineBanner } from '@/components/pos/connection-status'
 import { ProductImage } from '@/components/pos/product-image'
 import { CategoryNavigation } from '@/components/pos/category-navigation'
 import { printKitchenTicket, printReceipt } from '@/lib/printing/qz'
 import { openTicket } from '@/lib/printing/ticket'
 import type { TicketRef } from '@/lib/printing/ticket'
+import './pos.css'
 
 const PRINT_TIMEOUT_MS = 15_000
 
@@ -63,9 +66,6 @@ const PRINT_TIMEOUT_MS = 15_000
  * copie et laisse la place à la vraie page dès le retour d'Internet.
  */
 export function PosClient({ categories, products, tables, profile, offline = false }: PosProps & { offline?: boolean }) {
-    const paymentMethods = PAYMENT_METHODS.filter(({ id }) =>
-        profile.enabledPaymentMethods.includes(id)
-    )
     const [selectedCategory, setSelectedCategory] = useState<string | 'all'>('all')
     const [tableDialogOpen, setTableDialogOpen] = useState(false)
     const [mobileTab, setMobileTab] = useState<'products' | 'order'>('products')
@@ -77,6 +77,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
         tableName,
         items,
         note,
+        discount,
         submission,
         setOrderType,
         setTable,
@@ -84,16 +85,14 @@ export function PosClient({ categories, products, tables, profile, offline = fal
         updateQuantity,
         removeItem,
         setNote,
+        setDiscount,
         setSubmission,
         clearOrder,
-        getTotal,
     } = useOrderStore()
     const { showPayment, hidePayment, order: orderBeingPaid } = useCustomerDisplayStore()
     const [cashOutOpen, setCashOutOpen] = useState(false)
     const [displayDialogOpen, setDisplayDialogOpen] = useState(false)
     const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
-    const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(PAYMENT_METHOD.CASH)
-    const [receivedAmount, setReceivedAmount] = useState('')
     /** Vrai tant que la réponse du serveur est attendue. */
     const [submitting, setSubmitting] = useState(false)
     const [printing, setPrinting] = useState(false)
@@ -142,19 +141,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
         setTableDialogOpen(false)
     }
 
-    const currentTotal = getTotal()
-
-    const receivedNum = parseFloat(receivedAmount) || 0
-
-    const change =
-        paymentMethod === 'CASH'
-            ? Math.max(0, receivedNum - currentTotal)
-            : 0
-
-    const canPay =
-        currentTotal > 0 &&
-        (paymentMethod !== 'CASH' || receivedNum >= currentTotal)
-
+    const amounts = cartAmounts({ items, discount })
 
     /**
      * Envoie la vente au serveur. Sans réponse, le panier reste figé et la même vente repart
@@ -169,7 +156,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
 
         let order: SaleReceipt
         try {
-            order = await createOrder(createClient(), { ...sale, tableId, orderType, note, items, terminalId })
+            order = await createOrder(createClient(), { ...sale, tableId, orderType, note, items, discount: amounts.discount, terminalId })
         } catch (error: unknown) {
             setSubmitting(false)
             setPaymentDialogOpen(false)
@@ -206,7 +193,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
         try {
             label = await addOfflineOrder({
                 orderId: sale.orderId, restaurantId: profile.restaurantId, sellerId: profile.id, cart: cartOf(sale),
-                payment: sale.method && { method: sale.method, received: sale.received ?? getTotal() },
+                payment: sale.method && { method: sale.method, received: sale.received ?? amounts.total },
             })
         } catch (error: unknown) {
             console.error(error)
@@ -222,11 +209,11 @@ export function PosClient({ categories, products, tables, profile, offline = fal
         completeSale(sale, { label, createdAt: new Date().toISOString(), kept: true })
     }
 
-    const cartOf = (submission: Submission) => ({ orderType, tableId, tableName, items, note, submission })
+    const cartOf = (submission: Submission) => ({ orderType, tableId, tableName, items, note, discount, submission })
 
     /** Vente enregistrée, sur le serveur ou sur cet appareil : libère la caisse, puis imprime le ticket. */
     const completeSale = (sale: Submission, { label, createdAt, kept }: { label: string; createdAt: string; kept: boolean }) => {
-        const total = getTotal()
+        const { total } = amounts
         const received = sale.method === PAYMENT_METHOD.CASH ? sale.received ?? total : total
         const change = received - total
         if (sale.method) showPayment({ total, received, change })
@@ -244,7 +231,8 @@ export function PosClient({ categories, products, tables, profile, offline = fal
             const { method } = sale
             void printTicket({ kind: 'receipt', orderId: sale.orderId, kept }, label, () => printReceipt(profile.receiptPrinterName, {
                 ...ticket, items: items.map(item => ({ name: item.productName, quantity: item.quantity, unitPrice: item.unitPrice, total: item.unitPrice * item.quantity, note: item.note })),
-                currency: profile.currency, subtotal: total, discount: 0, total, paymentMethod: method, receivedAmount: received, changeAmount: change,
+                currency: profile.currency, ...amounts, paymentMethod: method, receivedAmount: received, changeAmount: change,
+                openDrawer: profile.cashDrawer && method === PAYMENT_METHOD.CASH,
             }))
         } else {
             void printTicket({ kind: 'kitchen', orderId: sale.orderId, kept }, label, () =>
@@ -279,7 +267,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
     }
 
     /** Nouvelle vente (`method` nul : cuisine). Un double appui ne crée pas deux identifiants. */
-    const startSale = (method: PaymentMethod | null) => {
+    const startSale = (method: PaymentMethod | null, received: number | null = null) => {
         if (useOrderStore.getState().submission) return
         if (items.length === 0) {
             toast.error('Ajoutez au moins un produit')
@@ -291,11 +279,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
             setTableDialogOpen(true)
             return
         }
-        if (method && !canPay) {
-            toast.error('Montant reçu insuffisant')
-            return
-        }
-        const sale = { orderId: crypto.randomUUID(), method, received: method === PAYMENT_METHOD.CASH ? receivedNum : null }
+        const sale = { orderId: crypto.randomUUID(), method, received }
         void (online ? submitOrder(sale) : sellOffline(sale))
     }
 
@@ -315,7 +299,8 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                 <main
                     className={cn(
                         'flex-1 min-w-0 min-h-0 overflow-hidden flex-col bg-muted/20',
-                        mobileTab === 'products' ? 'flex' : 'hidden lg:flex'
+                        mobileTab === 'products' ? 'flex' : 'hidden lg:flex',
+                        orderBeingPaid && 'lg:hidden xl:flex'
                     )}
                 >
                     <CategoryNavigation variant="mobile" categories={categories} selected={selectedCategory} onSelect={setSelectedCategory} />
@@ -373,7 +358,8 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                 <aside
                     className={cn(
                         'border-l bg-background h-full flex-col shrink-0 min-h-0',
-                        'w-full lg:w-80',
+                        // Encaisser une commande en attente demande deux colonnes : le pavé reste visible sans défiler.
+                        orderBeingPaid ? 'w-full lg:w-auto lg:flex-1 xl:w-[40rem] xl:flex-none' : 'w-full lg:w-80',
                         mobileTab === 'order' ? 'flex' : 'hidden lg:flex'
                     )}
                 >
@@ -384,6 +370,8 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                             restaurantName={profile.restaurantName}
                             receiptPrinterName={profile.receiptPrinterName}
                             enabledPaymentMethods={profile.enabledPaymentMethods}
+                            maxDiscount={discountLimit(profile)}
+                            cashDrawer={profile.cashDrawer}
                             canCash={canCash}
                             sellerId={profile.id}
                             terminalId={terminalId}
@@ -403,8 +391,8 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                                     </p>
                                     <Button
                                         variant="ghost"
-                                        size="sm"
-                                        className="lg:hidden h-8"
+                                        size="touch"
+                                        className="lg:hidden"
                                         onClick={() => setMobileTab('products')}
                                     >
                                         <LayoutGrid className="h-4 w-4 mr-1" />
@@ -413,7 +401,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                                 </div>
                                 <Button
                                     variant="outline"
-                                    className="w-full justify-start"
+                                    className="h-11 w-full justify-start"
                                     disabled={!!submission}
                                     onClick={() => setTableDialogOpen(true)}
                                 >
@@ -446,7 +434,8 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                                                     <Button
                                                         variant="ghost"
                                                         size="icon"
-                                                        className="h-7 w-7 shrink-0 text-destructive"
+                                                        className="-mt-2 -mr-2 h-11 w-11 shrink-0 text-destructive"
+                                                        aria-label={`Retirer ${item.productName}`}
                                                         onClick={() => removeItem(item.productId)}
                                                     >
                                                         <Trash2 className="h-3.5 w-3.5" />
@@ -457,20 +446,20 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                                                         <Button
                                                             variant="outline"
                                                             size="icon"
-                                                            className="h-9 w-9"
+                                                            className="h-11 w-11"
+                                                            aria-label="Un de moins"
                                                             onClick={() =>
                                                                 updateQuantity(item.productId, item.quantity - 1)
                                                             }
                                                         >
                                                             <Minus className="h-3.5 w-3.5" />
                                                         </Button>
-                                                        <span className="w-8 text-center font-semibold text-sm">
-                                                            {item.quantity}
-                                                        </span>
+                                                        <QuantityButton name={item.productName} quantity={item.quantity} onChange={(quantity) => updateQuantity(item.productId, quantity)} />
                                                         <Button
                                                             variant="outline"
                                                             size="icon"
-                                                            className="h-9 w-9"
+                                                            className="h-11 w-11"
+                                                            aria-label="Un de plus"
                                                             onClick={() =>
                                                                 updateQuantity(item.productId, item.quantity + 1)
                                                             }
@@ -496,10 +485,11 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                             </ScrollArea>
 
                             <div className="border-t p-4 space-y-3 shrink-0 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                                {items.length > 0 && <DiscountRow subtotal={amounts.subtotal} amount={amounts.discount} limit={discountLimit(profile)} currency={profile.currency} disabled={!!submission} onChange={setDiscount} />}
                                 <div className="flex items-center justify-between">
                                     <span className="font-medium">Total</span>
                                     <span className="text-xl font-bold text-primary">
-                                        {formatPrice(getTotal(), profile.currency)}
+                                        {formatPrice(amounts.total, profile.currency)}
                                     </span>
                                 </div>
                                 {submission && !submitting ? (
@@ -534,11 +524,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                                                 variant="default"
                                                 className="h-12 text-sm font-semibold"
                                                 disabled={items.length === 0 || submitting}
-                                                onClick={() => {
-                                                    setPaymentMethod(paymentMethods[0]?.id ?? PAYMENT_METHOD.CASH)
-                                                    setReceivedAmount('')
-                                                    setPaymentDialogOpen(true)
-                                                }}
+                                                onClick={() => setPaymentDialogOpen(true)}
                                             >
                                                 <CreditCard className="mr-2 h-4 w-4" />
                                                 Encaisser
@@ -583,139 +569,21 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                         </div>
                     </div>
                     <DialogFooter>
-                        <Button variant="outline" onClick={() => setTableDialogOpen(false)}>
+                        <Button variant="outline" className="h-11" onClick={() => setTableDialogOpen(false)}>
                             Fermer
                         </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-            <Dialog
-                open={paymentDialogOpen}
-                onOpenChange={setPaymentDialogOpen}
-            >
-                <DialogContent className="max-w-md">
-                    <DialogHeader>
-                        <DialogTitle>Encaissement</DialogTitle>
-                    </DialogHeader>
-
-                    <div className="space-y-4 py-2">
-
-                        {/* Total */}
-                        <div className="rounded-lg bg-muted p-4 text-center">
-                            <p className="text-sm text-muted-foreground">
-                                Total à payer
-                            </p>
-
-                            <p className="text-2xl font-bold text-primary">
-                                {formatPrice(currentTotal, profile.currency)}
-                            </p>
-                        </div>
-
-                        {/* Mode de paiement */}
-                        <div>
-                            <Label className="mb-2 block">
-                                Mode de paiement
-                            </Label>
-
-                            <div className="grid grid-cols-3 gap-2">
-                                {paymentMethods.map((method) => (
-                                    <button
-                                        key={method.id}
-                                        type="button"
-                                        onClick={() => {
-                                            setPaymentMethod(method.id)
-                                            if (method.id !== 'CASH') {
-                                                setReceivedAmount(
-                                                    String(currentTotal)
-                                                )
-                                            } else {
-                                                setReceivedAmount('')
-                                            }
-                                        }}
-                                        className={cn(
-                                            'h-11 rounded-lg border text-sm font-medium transition-colors',
-                                            paymentMethod === method.id
-                                                ? 'bg-primary text-primary-foreground border-primary'
-                                                : 'hover:bg-muted'
-                                        )}
-                                    >
-                                        {method.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-
-                        {/* Espèces */}
-                        {paymentMethod === 'CASH' && (
-                            <div className="space-y-2">
-                                <Label>Montant reçu</Label>
-
-                                <Input
-                                    type="number"
-                                    min={currentTotal}
-                                    value={receivedAmount}
-                                    onChange={(e) =>
-                                        setReceivedAmount(e.target.value)
-                                    }
-                                    placeholder={String(currentTotal)}
-                                    className="h-12 text-lg"
-                                />
-
-                                <div className="flex justify-between text-sm">
-                                    <span className="text-muted-foreground">
-                                        Rendu
-                                    </span>
-
-                                    <span className="font-bold">
-                                        {formatPrice(change, profile.currency)}
-                                    </span>
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Résumé */}
-                        <div className="border-t pt-3 flex justify-between">
-                            <span className="font-medium">
-                                Total
-                            </span>
-
-                            <span className="font-bold text-primary">
-                                {formatPrice(currentTotal, profile.currency)}
-                            </span>
-                        </div>
-                    </div>
-
-                    {!online && paymentMethod !== PAYMENT_METHOD.CASH && <OfflinePaymentHint />}
-
-                    <DialogFooter className="gap-2 sm:gap-2">
-                        <Button
-                            variant="outline"
-                            onClick={() => setPaymentDialogOpen(false)}
-                            disabled={submitting}
-                        >
-                            Annuler
-                        </Button>
-
-                        <Button
-                            className="flex-1"
-                            disabled={!canPay || submitting}
-                            onClick={() => startSale(paymentMethod)}
-                        >
-                            <CreditCard className="mr-2 h-4 w-4" />
-
-                            {submitting
-                                ? 'Encaissement...'
-                                : 'Confirmer l’encaissement'}
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
+            <PaymentDialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen} amounts={amounts} currency={profile.currency}
+                enabledMethods={profile.enabledPaymentMethods} online={online} submitting={submitting} onConfirm={startSale} />
             <CashOutDialog
                 open={cashOutOpen}
                 onOpenChange={setCashOutOpen}
                 restaurantId={profile.restaurantId}
                 profileId={profile.id}
                 currency={profile.currency}
+                drawerPrinter={profile.cashDrawer ? profile.receiptPrinterName : null}
                 online={online}
             />
             <CustomerDisplayDialog open={displayDialogOpen} onOpenChange={setDisplayDialogOpen} />

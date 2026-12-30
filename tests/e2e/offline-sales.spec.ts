@@ -1,7 +1,7 @@
-import type { APIRequestContext, BrowserContext, Page, WebSocketRoute } from '@playwright/test'
+import type { BrowserContext, Page } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
 import {
-    button, cart, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, serviceWorkerReady, signIn, sql, test,
+    button, cart, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, serviceWorkerReady, signIn, simulateQz, sql, test, usePrinter,
 } from './fixtures'
 import { IDS } from './ids'
 
@@ -435,23 +435,6 @@ const spyOnPrint = (context: BrowserContext) =>
 const refuseQz = (context: BrowserContext) => context.addInitScript(() => {
     window.WebSocket = class { static CLOSED = 3; onerror?: (event: Event) => void; constructor() { setTimeout(() => this.onerror?.(new Event('error'))) } close() {} } as unknown as typeof WebSocket
 })
-/** QZ Tray simulé : il accepte tout, et garde ce que la caisse voulait imprimer. */
-async function simulateQz(context: BrowserContext) {
-    const printed: string[] = []
-    let connection: WebSocketRoute | undefined
-    await context.routeWebSocket(/.*/, (socket) => {
-        connection = socket
-        socket.onMessage((message) => {
-            if (message === 'ping') return
-            const { uid, call, params } = JSON.parse(String(message))
-            if (call === 'print') printed.push(params.data.join(''))
-            socket.send(JSON.stringify({ uid, result: call === 'getVersion' ? '2.2.6' : call === 'printers.find' ? params.query : null }))
-        })
-    })
-    return { printed, restart: () => connection?.close() }
-}
-const usePrinter = (request: APIRequestContext) => sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test', kitchen_printer_name = 'Imprimante de test'`)
-
 test('sans QZ Tray ni Internet, le navigateur imprime les tickets client et cuisine', async ({ page, context, request }) => {
     await usePrinter(request)
     await refuseQz(context)

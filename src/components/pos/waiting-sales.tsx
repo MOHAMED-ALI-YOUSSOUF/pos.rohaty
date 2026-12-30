@@ -29,7 +29,7 @@ export function WaitingSales({ currency, canCash }: { currency: string; canCash:
                             </div>
                             <div className="flex shrink-0 items-center gap-2">
                                 <Badge variant="outline">{sale.received === null ? 'Cuisine' : PAYMENT_METHOD_LABEL[sale.method ?? PAYMENT_METHOD.CASH]}</Badge>
-                                <Button size="sm" variant="outline" onClick={() => openTicket({ kind: sale.received === null ? 'kitchen' : 'receipt', orderId: sale.orderId, kept: true })}>
+                                <Button size="touch" variant="outline" onClick={() => openTicket({ kind: sale.received === null ? 'kitchen' : 'receipt', orderId: sale.orderId, kept: true })}>
                                     Ticket
                                 </Button>
                             </div>

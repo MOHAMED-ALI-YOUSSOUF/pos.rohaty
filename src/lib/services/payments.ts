@@ -8,6 +8,8 @@ export interface PayOrderInput {
     orderId: string
     method: PaymentMethod
     received: number | null
+    /** Remise de la commande, changée ou non. */
+    discount: number
     terminalId: string | null
 }
 
@@ -18,6 +20,7 @@ export function payOrder(supabase: SupabaseClient, input: PayOrderInput) {
         p_order_id: input.orderId,
         p_method: input.method,
         p_received: input.received,
+        p_discount: input.discount,
         p_terminal_id: input.terminalId,
     })
 }

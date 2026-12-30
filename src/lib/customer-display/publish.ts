@@ -1,4 +1,5 @@
 import { useCustomerDisplayStore } from '@/stores/customer-display-store'
+import { cartAmounts } from '@/lib/discount'
 import { useOrderStore } from '@/stores/order-store'
 import { displayChannelName } from './state'
 import type { DisplayMessage, DisplayState } from './state'
@@ -9,7 +10,7 @@ export function getDisplayState(): DisplayState {
     if (payment) return { status: 'paid', payment }
     if (order) return { status: 'order', order }
 
-    const { items, getSubtotal, getTotal } = useOrderStore.getState()
+    const { items, discount } = useOrderStore.getState()
     if (items.length === 0) return { status: 'idle' }
 
     return {
@@ -18,7 +19,7 @@ export function getDisplayState(): DisplayState {
             lines: items.map(({ productName, quantity, unitPrice }) => ({
                 name: productName, quantity, unitPrice, total: unitPrice * quantity,
             })),
-            subtotal: getSubtotal(), discount: 0, tax: 0, total: getTotal(),
+            ...cartAmounts({ items, discount }), tax: 0,
         },
     }
 }

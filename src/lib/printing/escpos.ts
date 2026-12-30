@@ -6,7 +6,7 @@ import type { PaymentMethod } from '@/lib/constants'
 
 export interface ThermalItem { name: string; quantity: number; unitPrice?: number; total?: number; note?: string | null }
 export interface KitchenTicketData { restaurantName: string; orderLabel: string; tableLabel: string; createdAt?: string; note?: string | null; items: ThermalItem[] }
-export interface ReceiptTicketData extends KitchenTicketData { currency: string; subtotal: number; discount: number; total: number; paymentMethod: PaymentMethod; receivedAmount: number; changeAmount: number }
+export interface ReceiptTicketData extends KitchenTicketData { currency: string; subtotal: number; discount: number; total: number; paymentMethod: PaymentMethod; receivedAmount: number; changeAmount: number; openDrawer?: boolean }
 
 /** Un rouleau de 80 mm reçoit 42 ou 48 caractères par ligne selon l'imprimante : 42 tient sur toutes. */
 const WIDTH = 42
@@ -61,8 +61,17 @@ function header(ticket: KitchenTicketData, title: string) {
 
 const noteOf = ({ note }: ThermalItem) => note ? indent(wrap(`NOTE: ${readable(note)}`, WIDTH - 3)) : []
 
+const RESET = '\x1B@'
+/**
+ * Ouvre le tiroir-caisse branché sur l'imprimante : une impulsion de 50 ms, puis 240 ms de repos (ESC p, en unités de 2 ms).
+ * Selon sa marque, le tiroir répond sur l'une ou l'autre des deux sorties : l'autre impulsion est sans effet.
+ */
+const OPEN_DRAWER = ['\x00', '\x01'].map((output) => `\x1Bp${output}\x19\x78`).join('')
 /** Remet l'imprimante à zéro, imprime, puis avance le papier jusqu'à la lame avant de couper : le bas du ticket reste entier. */
-const job = (rows: string[]) => `\x1B@${rows.join('\n')}\n\n\n\x1DVB\x00`
+const job = (rows: string[], before = '') => `${RESET}${before}${rows.join('\n')}\n\n\n\x1DVB\x00`
+
+/** Ouvre le tiroir sans rien imprimer. */
+export const buildDrawerOpening = () => RESET + OPEN_DRAWER
 
 export function buildKitchenTicket(ticket: KitchenTicketData) {
     return job([
@@ -84,7 +93,7 @@ export function buildReceipt(ticket: ReceiptTicketData) {
         ...columns('Paiement', PAYMENT_METHOD_LABEL[ticket.paymentMethod] || ticket.paymentMethod),
         ...(ticket.paymentMethod === 'CASH' ? [...columns('Reçu', price(ticket.receivedAmount)), ...columns('Rendu', price(ticket.changeAmount))] : []),
         DIVIDER, ...center('Merci et à bientôt !'),
-    ])
+    ], ticket.openDrawer ? OPEN_DRAWER : '')
 }
 
 export function buildTest() {

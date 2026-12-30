@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test'
-import type { APIRequestContext, BrowserContext, Page } from '@playwright/test'
+import type { APIRequestContext, BrowserContext, Page, WebSocketRoute } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
 import { IDS } from './ids'
 
@@ -116,3 +116,20 @@ export async function payCash(page: Page) {
   await page.getByRole('dialog').getByRole('spinbutton').fill('10000')
   await page.getByRole('dialog').getByRole('button', { name: 'Confirmer l’encaissement' }).click()
 }
+
+/** QZ Tray simulé : il accepte tout, et garde ce que la caisse voulait imprimer. */
+export async function simulateQz(context: BrowserContext) {
+    const printed: string[] = []
+    let connection: WebSocketRoute | undefined
+    await context.routeWebSocket(/.*/, (socket) => {
+        connection = socket
+        socket.onMessage((message) => {
+            if (message === 'ping') return
+            const { uid, call, params } = JSON.parse(String(message))
+            if (call === 'print') printed.push(params.data.join(''))
+            socket.send(JSON.stringify({ uid, result: call === 'getVersion' ? '2.2.6' : call === 'printers.find' ? params.query : null }))
+        })
+    })
+    return { printed, restart: () => connection?.close() }
+}
+export const usePrinter = (request: APIRequestContext) => sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test', kitchen_printer_name = 'Imprimante de test'`)

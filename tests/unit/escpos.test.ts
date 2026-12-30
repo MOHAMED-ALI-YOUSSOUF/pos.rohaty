@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildKitchenTicket, buildReceipt, buildTest } from '@/lib/printing/escpos'
+import { buildDrawerOpening, buildKitchenTicket, buildReceipt, buildTest } from '@/lib/printing/escpos'
 
 /** Ce que l'imprimante thermique reçoit : rien ne doit y manquer, ni dépasser du papier. */
 
@@ -12,7 +12,7 @@ const kitchen = (extra = {}) => buildKitchenTicket({ ...order, items: [{ name: '
 
 const BIG = '\x1B!\x38'
 /** Lignes imprimées, sans leurs commandes. */
-const rowsOf = (job: string) => job.replace(/\x1B@|\x1B!.|\x1DVB\x00/g, '').split('\n')
+const rowsOf = (job: string) => job.replace(/\x1B@|\x1B!.|\x1DVB\x00|\x1Bp[\x00\x01]../g, '').split('\n')
 const textOf = (job: string) => rowsOf(job).join(' ').replace(/ +/g, ' ')
 
 describe('tickets thermiques', () => {
@@ -47,6 +47,18 @@ describe('tickets thermiques', () => {
             expect(job.startsWith('\x1B@')).toBe(true)
             expect(job.endsWith('\n\n\n\x1DVB\x00')).toBe(true)
         }
+    })
+
+    it('montre la remise entre le sous-total et le total', () => {
+        expect(textOf(receipt({ discount: 1000, total: 20000 }))).toMatch(/Sous-total 21 000 FDJ Remise -1 000 FDJ TOTAL 20 000 FDJ/)
+        expect(textOf(receipt())).not.toContain('Remise')
+    })
+
+    it('ouvre le tiroir-caisse seulement si on le demande, avant d’imprimer et sans rien écrire', () => {
+        const pulse = '\x1Bp\x00\x19\x78\x1Bp\x01\x19\x78'
+        expect(receipt({ openDrawer: true })).toBe(receipt().replace('\x1B@', `\x1B@${pulse}`))
+        expect(receipt()).not.toContain('\x1Bp')
+        expect(buildDrawerOpening()).toBe(`\x1B@${pulse}`)
     })
 
     it('refuse un texte qui disparaîtrait en entier, mais garde la partie lisible d’un nom', () => {

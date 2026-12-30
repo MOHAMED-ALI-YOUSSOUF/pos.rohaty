@@ -15,6 +15,8 @@ import {
 } from '@/components/ui/dialog'
 import { toast } from 'sonner'
 import { formatPrice } from '@/lib/formatters'
+import { AmountField } from '@/components/pos/amount-field'
+import { openCashDrawer } from '@/lib/printing/qz'
 import { isUncertain, saleErrorMessage } from '@/lib/services/sale-rpc'
 
 /** Code PostgreSQL : cet identifiant est déjà enregistré. */
@@ -26,6 +28,7 @@ export function CashOutDialog({
   restaurantId,
   profileId,
   currency,
+  drawerPrinter,
   online,
 }: {
   open: boolean
@@ -33,6 +36,8 @@ export function CashOutDialog({
   restaurantId: string
   profileId: string
   currency: string
+  /** Imprimante reliée au tiroir-caisse, s'il y en a un. */
+  drawerPrinter: string | null
   online: boolean
 }) {
   const [amount, setAmount] = useState('')
@@ -87,6 +92,12 @@ export function CashOutDialog({
     toast.success(
       `Sortie de ${formatPrice(value, currency)} enregistrée`
     )
+    if (drawerPrinter) {
+      openCashDrawer(drawerPrinter).catch((error: unknown) => {
+        console.error(error)
+        toast.warning('Le tiroir-caisse ne s’est pas ouvert.', { description: error instanceof Error ? error.message : undefined, duration: 10_000 })
+      })
+    }
     reset()
     setLoading(false)
     onOpenChange(false)
@@ -100,59 +111,51 @@ export function CashOutDialog({
         onOpenChange(v)
       }}
     >
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Sortie de caisse</DialogTitle>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-2">
-            <Label>Montant ({currency}) *</Label>
-            <Input
-              type="number"
-              min="1"
-              step="1"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              className="h-12 text-lg"
-              placeholder="Ex: 2000"
-              required
-              autoFocus
-            />
-          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <AmountField label={`Montant (${currency}) *`} value={amount} onChange={setAmount} min={1} step={1} placeholder="Ex: 2000" required autoFocus />
 
-          <div className="space-y-2">
-            <Label>Motif *</Label>
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Ex: Achat pain, gaz, courses…"
-              required
-            />
-          </div>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label>Motif *</Label>
+                <Input
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Ex: Achat pain, gaz, courses…"
+                  required
+                />
+              </div>
 
-          <div className="space-y-2">
-            <Label>Note (optionnel)</Label>
-            <Textarea
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              rows={2}
-              placeholder="Détail…"
-            />
+              <div className="space-y-2">
+                <Label>Note (optionnel)</Label>
+                <Textarea
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  rows={2}
+                  placeholder="Détail…"
+                />
+              </div>
+            </div>
           </div>
 
           {!online && <p role="alert" className="text-sm text-destructive">Hors connexion : la sortie pourra être enregistrée au retour d’Internet.</p>}
 
-          <DialogFooter className="gap-2 sm:gap-0">
+          <DialogFooter>
             <Button
               type="button"
               variant="outline"
+              className="h-12"
               onClick={() => onOpenChange(false)}
               disabled={loading}
             >
               Annuler
             </Button>
-            <Button type="submit" disabled={!online || loading}>
+            <Button type="submit" className="h-12 font-semibold" disabled={!online || loading}>
               {loading ? 'Enregistrement...' : 'Retirer de la caisse'}
             </Button>
           </DialogFooter>

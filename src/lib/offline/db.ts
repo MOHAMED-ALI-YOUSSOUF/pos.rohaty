@@ -1,6 +1,8 @@
 import { openDB } from 'idb'
 import type { DBSchema, IDBPDatabase } from 'idb'
 import type { OrderType, PaymentMethod } from '@/lib/constants'
+import { cartAmounts } from '@/lib/discount'
+import type { Discount } from '@/lib/discount'
 import { orderLabel } from '@/lib/order-label'
 import type { CartItem, PosOrder, PosProps, Submission } from '@/types'
 
@@ -10,6 +12,8 @@ export interface SavedCart {
     tableName: string | null
     items: CartItem[]
     note: string
+    /** Absente d'un panier gardé par une version sans remise. */
+    discount?: Discount | null
     /** Présente si la vente est partie au serveur sans réponse connue : elle a peut-être été enregistrée. */
     submission: Submission | null
 }
@@ -47,13 +51,15 @@ export interface OfflineSale {
     method: PaymentMethod | null
     /** Montant reçu : le total, ou plus en espèces ; `null` : commande à payer. */
     received: number | null
+    /** Montant de la remise. Absent d'une vente gardée par une version sans remise. */
+    discount?: number
     /** La commande telle que vendue : de quoi imprimer son ticket sans serveur. */
     ticket: PosOrder
     attempts: number
     lastError: string | null
 }
 
-export type OfflinePayment = { method: PaymentMethod; received: number }
+export interface OfflinePayment { method: PaymentMethod; received: number }
 
 /** Vente refusée avant d'être enregistrée ; le message est pour le vendeur. */
 export class OfflineSaleError extends Error {}
@@ -125,10 +131,10 @@ export async function readRegister() {
     return (await openDatabase()).get('register', CURRENT)
 }
 
-export async function saveCart(profileId: string, { orderType, tableId, tableName, items, note, submission }: SavedCart) {
+export async function saveCart(profileId: string, { orderType, tableId, tableName, items, note, discount, submission }: SavedCart) {
     const db = await openDatabase()
     if (items.length === 0) await db.delete('carts', profileId)
-    else await db.put('carts', { orderType, tableId, tableName, items, note, submission }, profileId)
+    else await db.put('carts', { orderType, tableId, tableName, items, note, discount, submission }, profileId)
 }
 
 export async function readCart(profileId: string) {
@@ -222,7 +228,7 @@ export async function addOfflineOrder({ orderId, restaurantId, sellerId, cart, p
         await sales.add({
             id: orderId, orderId, restaurantId, sellerId, terminalId: terminal.id, label,
             tableLabel: orderType === 'TAKEAWAY' ? 'À emporter' : tableName || 'Table',
-            total: ticket.total, soldAt, order: { orderType, tableId, note, items },
+            total: ticket.total, discount: ticket.discount, soldAt, order: { orderType, tableId, note, items },
             method: payment?.method ?? null, received: payment?.received ?? null, ticket, attempts: 0, lastError: null,
         } as NewSale as OfflineSale)
         if (!payment) await transaction.objectStore('openOrders').put(ticket)
@@ -235,14 +241,12 @@ export async function addOfflineOrder({ orderId, restaurantId, sellerId, cart, p
 /** Le numéro d'ordre est donné par la base locale. */
 type NewSale = Omit<OfflineSale, 'sequence'>
 
-const cartTotal = ({ items }: SavedCart) => items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
-
 /** Commande tirée d'un panier, telle que le serveur la rendrait : affichée et encaissée de la même façon. */
 function toOpenOrder(cart: SavedCart, order: Pick<PosOrder, 'id' | 'restaurant_id' | 'terminal_id' | 'order_number' | 'offline_number' | 'created_at'>): PosOrder {
     const { orderType, tableId, tableName, note, items } = cart
     return {
         ...order, status: 'SENT_TO_KITCHEN', order_type: orderType, table_id: tableId, note,
-        subtotal: cartTotal(cart), discount: 0, total: cartTotal(cart),
+        ...cartAmounts(cart),
         restaurant_tables: tableName ? { name: tableName } : null,
         order_items: items.map(({ productName, quantity, unitPrice, note }) => ({
             product_name: productName, quantity, unit_price: unitPrice, total: unitPrice * quantity, note: note ?? null,
@@ -255,9 +259,9 @@ export async function addOpenOrder(cart: SavedCart, order: Parameters<typeof toO
     await (await openDatabase()).put('openOrders', toOpenOrder(cart, order))
 }
 
-/** Garde l'encaissement d'une commande de cette caisse, qui n'est alors plus à encaisser. */
-export async function addOfflinePayment({ paymentId, orderId, sellerId, method, received }: {
-    paymentId: string; orderId: string; sellerId: string
+/** Garde l'encaissement d'une commande de cette caisse, qui n'est alors plus à encaisser. `discount` : sa remise, changée ou non. */
+export async function addOfflinePayment({ paymentId, orderId, sellerId, discount, method, received }: {
+    paymentId: string; orderId: string; sellerId: string; discount: number
 } & OfflinePayment) {
     const transaction = (await openDatabase()).transaction(['sales', 'openOrders'], 'readwrite', MONEY)
     const openOrders = transaction.objectStore('openOrders')
@@ -265,10 +269,11 @@ export async function addOfflinePayment({ paymentId, orderId, sellerId, method, 
     await commit(transaction, async () => {
         const order = await openOrders.get(orderId)
         if (!order?.terminal_id) throw new OfflineSaleError('Hors connexion, cette caisse n’encaisse que ses propres commandes en attente.')
+        const ticket = { ...order, discount, total: Number(order.subtotal) - discount }
         await transaction.objectStore('sales').add({
             id: paymentId, orderId, restaurantId: order.restaurant_id, sellerId, terminalId: order.terminal_id,
             label: orderLabel(order), tableLabel: order.order_type === 'TAKEAWAY' ? 'À emporter' : order.restaurant_tables?.name || 'Table',
-            total: Number(order.total), soldAt: Date.now(), order: null, method, received, ticket: order, attempts: 0, lastError: null,
+            total: ticket.total, discount, soldAt: Date.now(), order: null, method, received, ticket, attempts: 0, lastError: null,
         } as NewSale as OfflineSale)
         await openOrders.delete(orderId)
     })
@@ -283,7 +288,8 @@ export async function readSales() {
 export async function readTicket(restaurantId: string, orderId: string) {
     const db = await openDatabase()
     const sales = (await db.getAll('sales')).filter((sale) => sale.orderId === orderId)
-    const order = sales[0]?.ticket ?? await db.get('openOrders', orderId)
+    // Le dernier : la remise a pu changer à l'encaissement.
+    const order = sales.at(-1)?.ticket ?? await db.get('openOrders', orderId)
     if (order?.restaurant_id !== restaurantId) return null
     const paid = sales.find(({ received }) => received !== null)
     const payment = paid && { method: paid.method!, amount: paid.total, received_amount: paid.received, change_amount: paid.received! - paid.total }
