@@ -3,6 +3,9 @@ import { cart, expect, openPos, product, test } from './fixtures'
 
 async function openDisplay(page: Page) {
     await page.getByRole('button', { name: 'Écran client' }).click()
+    return openDisplayFromDialog(page)
+}
+async function openDisplayFromDialog(page: Page) {
     const popup = page.waitForEvent('popup')
     await page.getByRole('dialog').getByRole('button', { name: 'Ouvrir l’écran client' }).click()
     const display = await popup
@@ -78,6 +81,33 @@ test('un écran client rechargé retrouve la commande ; une caisse fermée l’e
 
     await page.close()
     await expect(display.getByText('Bienvenue chez')).toBeVisible()
+})
+
+test('fenêtre client fermée en pleine vente : la caisse continue, et la fenêtre rouverte retrouve la commande', async ({ page, mockState }) => {
+    await openPos(page)
+    const display = await openDisplay(page)
+    await closeDialog(page)
+    await product(page, 'Riz au poulet').click()
+    await expect(display.getByRole('listitem')).toHaveCount(1)
+    await display.close()
+
+    await product(page, 'Jus de mangue').click()
+    await expect(cart(page).getByText('Jus de mangue')).toBeVisible()
+    // Le plein écran d'une fenêtre fermée ne peut rien donner : la caisse propose de la rouvrir.
+    await page.getByRole('button', { name: 'Écran client' }).click()
+    await page.getByRole('button', { name: 'Mettre en plein écran' }).click()
+    await expect(page.getByRole('button', { name: 'Mettre en plein écran' })).toHaveCount(0)
+    const reopened = await openDisplayFromDialog(page)
+    await expect(reopened.getByRole('listitem')).toHaveCount(2)
+    await closeDialog(page)
+    await reopened.close()
+
+    await cart(page).getByRole('button', { name: 'Sélectionner table' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'À emporter' }).click()
+    await cart(page).getByRole('button', { name: 'Encaisser' }).click()
+    await page.getByRole('dialog').getByRole('spinbutton').fill('5000')
+    await page.getByRole('dialog').getByRole('button', { name: 'Confirmer l’encaissement' }).click()
+    await expect.poll(async () => (await mockState()).orders).toMatchObject([{ status: 'PAID', total: 3100 }])
 })
 
 test('défile jusqu’au dernier produit ajouté sur un petit écran', async ({ page }) => {

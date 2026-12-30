@@ -207,6 +207,26 @@ test('une caisse qui n’a pas reçu son numéro au démarrage le redemande, pui
     expect(orders).toMatchObject([{ terminal_id: terminals[0].id }])
 })
 
+test('se déconnecter d’une caisse ne déconnecte pas les autres caisses du même compte', async ({ page, otherRegister }) => {
+    await openPos(page)
+    const other = await otherRegister.newPage()
+    await openPos(other)
+
+    await page.goto('/dashboard')
+    await page.getByRole('button', { name: 'Déconnexion' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    // La session est bien fermée ici : revenir sur la caisse demande de se connecter.
+    await page.goto('/pos')
+    await expect(page).toHaveURL(/\/login$/)
+
+    // L'autre caisse rouvre et vend, sans se reconnecter.
+    await other.reload()
+    await product(other, 'Riz au poulet').click()
+    await chooseTakeaway(other)
+    await payCash(other)
+    await expect(other.getByText('Commande #1 encaissée')).toBeVisible()
+})
+
 test('chaque caisse a son numéro, le garde après une déconnexion et signe ses ventes', async ({ page, otherRegister, mockState }) => {
     await openPos(page)
     await expect(page.getByText('Caisse 1')).toBeVisible()

@@ -21,10 +21,18 @@ Solution MVP pour restaurants : **menu digital par QR Code** + **caisse POS** (p
 - Ajout produits / quantités / note
 - Envoi commande → ticket cuisine
 - Liste des commandes à encaisser (recherche par table)
-- Encaissement (Espèces, D-Money, Waafi, Carte, Autre)
+- Encaissement (Espèces, D-Money, Waafi, Cac Pay, Saba Pay, Dahab Plus, Exim Pay, Carte, Autre)
 - Ticket client après paiement
 - Annulation de commande
 - Tout le flux commande + paiement dans l’interface POS
+
+### Application installable, hors connexion et second écran
+- Installable sur Windows et Android (Chrome, Edge)
+- Ventes et tickets sans Internet, envoyés au retour de la connexion
+- Écran client facultatif sur un second écran
+- Impression thermique et tiroir-caisse avec QZ Tray
+
+Installation d'une caisse, fonctionnement et dépannage : [docs/POS-PWA-ARCHITECTURE.md](docs/POS-PWA-ARCHITECTURE.md)
 
 ### Back-office
 - Authentification (compte propriétaire)

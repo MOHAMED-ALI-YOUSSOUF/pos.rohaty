@@ -5,6 +5,7 @@ import { createClient } from './server'
 
 export async function signOut() {
     const supabase = await createClient()
-    await supabase.auth.signOut()
+    // « local » : cet appareil seulement. Par défaut, toutes les caisses du même compte seraient déconnectées.
+    await supabase.auth.signOut({ scope: 'local' })
     redirect('/login')
 }
