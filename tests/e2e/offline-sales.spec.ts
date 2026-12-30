@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
 import {
-    button, cart, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, serviceWorkerReady, signIn, simulateQz, sql, test, usePrinter,
+    button, cart, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, refuseQz, serviceWorkerReady, signIn, simulateQz, sql, test, usePrinter,
 } from './fixtures'
 import { IDS } from './ids'
 
@@ -431,11 +431,10 @@ async function printedTicket(context: BrowserContext, open: () => Promise<void>)
 /** Le navigateur « imprime » sans ouvrir sa fenêtre. */
 const spyOnPrint = (context: BrowserContext) =>
     context.addInitScript(() => { window.print = () => { (window as unknown as { printed: boolean }).printed = true } })
-/** Aucun QZ Tray sur l'appareil, ou le navigateur interdit de le joindre : la connexion est refusée. */
-const refuseQz = (context: BrowserContext) => context.addInitScript(() => {
-    window.WebSocket = class { static CLOSED = 3; onerror?: (event: Event) => void; constructor() { setTimeout(() => this.onerror?.(new Event('error'))) } close() {} } as unknown as typeof WebSocket
-})
-test('sans QZ Tray ni Internet, le navigateur imprime les tickets client et cuisine', async ({ page, context, request }) => {
+/** Message d'un ticket qui n'est pas sorti. */
+const failure = (page: Page, label: string, name: string) =>
+    page.getByRole('listitem').filter({ hasText: `Commande ${label} enregistrée, mais son ticket ${name} n’est pas parti à l’imprimante` })
+test('sans QZ Tray ni Internet, le navigateur imprime les tickets à la demande, sans s’ouvrir tout seul', async ({ page, context, request }) => {
     await usePrinter(request)
     await refuseQz(context)
     await spyOnPrint(context)
@@ -443,23 +442,21 @@ test('sans QZ Tray ni Internet, le navigateur imprime les tickets client et cuis
     await goOffline(page, context)
 
     await fillCart(page)
-    const receipt = await printedTicket(context, () => payWith(page, 'Waafi'))
+    await payWith(page, 'Waafi')
+    await expect(failure(page, 'C1-001', 'client')).toContainText('QZ Tray non disponible : vérifiez qu’il est ouvert')
+    expect(context.pages(), 'aucune fenêtre ne s’ouvre seule').toHaveLength(1)
+    const receipt = await printedTicket(context, () => failure(page, 'C1-001', 'client').getByRole('button', { name: 'Ouvrir le ticket' }).click())
     expect(receipt).toMatch(/Resto Test.*Ticket client.*CMD C1-001.*À EMPORTER.*1× Riz au poulet 2 300 FDJ.*TOTAL 2 300 FDJ.*Paiement Waafi/i)
-    await expect(page.getByText(/Commande C1-001 enregistrée, mais son ticket client n’est pas parti à l’imprimante/)).toBeVisible()
-    await expect(page.getByText(/QZ Tray non disponible : vérifiez qu’il est ouvert/).first()).toBeVisible()
 
     await fillCart(page)
-    const kitchen = await printedTicket(context, () => button(page, 'Cuisine').click())
+    await button(page, 'Cuisine').click()
+    const kitchen = await printedTicket(context, () => failure(page, 'C1-002', 'cuisine').getByRole('button', { name: 'Ouvrir le ticket' }).click())
     expect(kitchen).toMatch(/TICKET CUISINE.*C1-002.*A EMPORTER.*1× RIZ AU POULET/)
 
     // Encaissée ensuite : le ticket client garde les articles et le rendu.
-    const change = await printedTicket(context, () => payFirstOrder(page))
+    await payFirstOrder(page)
+    const change = await printedTicket(context, () => failure(page, 'C1-002', 'client').getByRole('button', { name: 'Ouvrir le ticket' }).click())
     expect(change).toMatch(/CMD C1-002.*Riz au poulet.*Paiement Espèces Reçu 5 000 FDJ Rendu 2 700 FDJ/)
-
-    // Une fenêtre bloquée par le navigateur s'ouvre d'un appui, et tout ticket se réimprime.
-    expect(await printedTicket(context, () => page.getByRole('button', { name: 'Ouvrir le ticket' }).last().click())).toContain('Resto Test'.toUpperCase())
-    const first = cart(page).getByRole('listitem').filter({ hasText: 'C1-001' })
-    expect(await printedTicket(context, () => first.getByRole('button', { name: 'Ticket' }).click())).toContain('CMD C1-001')
 })
 
 test('sans Internet, l’imprimante thermique reçoit les tickets, même après un redémarrage de QZ Tray', async ({ page, context, request }) => {
@@ -479,6 +476,14 @@ test('sans Internet, l’imprimante thermique reçoit les tickets, même après 
     await expect(page.getByText('Ticket cuisine envoyé à l’imprimante')).toBeVisible()
     expect(qz.printed[1]).toMatch(/TICKET CUISINE[^]*C1-002[^]*1x RIZ AU POULET/)
     expect(qz.printed).toHaveLength(2)
+
+    // Réimprimés depuis les ventes à envoyer : les mêmes tickets, au caractère près.
+    for (const [label, original] of [['C1-001', 0], ['C1-002', 1]] as const) {
+        const printed = qz.printed.length
+        await cart(page).getByRole('listitem').filter({ hasText: label }).getByRole('button', { name: 'Ticket' }).click()
+        await expect.poll(() => qz.printed).toHaveLength(printed + 1)
+        expect(qz.printed[printed]).toBe(qz.printed[original])
+    }
     expect(context.pages(), 'aucun ticket de secours').toHaveLength(1)
 })
 

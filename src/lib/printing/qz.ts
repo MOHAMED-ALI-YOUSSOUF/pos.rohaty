@@ -1,7 +1,7 @@
 'use client'
 
 import qz from 'qz-tray'
-import { buildDrawerOpening, buildKitchenTicket, buildReceipt, buildTest } from './escpos'
+import { BrowserOnlyError, buildDrawerOpening, buildKitchenTicket, buildReceipt, buildTest } from './escpos'
 import type { KitchenTicketData, ReceiptTicketData } from './escpos'
 
 /** Connexion en cours, le temps qu'elle aboutisse. Terminée, elle est oubliée : QZ Tray peut redémarrer dans la journée. */
@@ -18,7 +18,7 @@ async function isBlockedByBrowser() {
 
 export async function connectQz() {
     if (!connectionPromise && qz.websocket.isActive()) return
-    // Un seul passage : un second ferait attendre le ticket de secours, que le navigateur bloquerait alors.
+    // Un seul passage : le vendeur doit savoir tout de suite que le ticket n'est pas sorti.
     connectionPromise ??= qz.websocket.connect({ retries: 0 }).catch(async (error: unknown) => {
         if (await isBlockedByBrowser()) throw new Error('Le navigateur interdit à ce site de joindre QZ Tray. Cliquez sur l’icône à gauche de l’adresse, autorisez « Applis sur l’appareil », puis réessayez.')
         const reason = error instanceof Error ? error.message : ''
@@ -34,12 +34,12 @@ export async function getPrinters() {
 }
 
 export async function printKitchenTicket(printerName: string | null | undefined, ticket: KitchenTicketData) {
-    if (!printerName) throw new Error('Imprimante cuisine non configurée')
+    if (!printerName) throw new BrowserOnlyError('Imprimante cuisine non configurée')
     return printRaw(printerName, buildKitchenTicket(ticket))
 }
 
 export async function printReceipt(printerName: string | null | undefined, ticket: ReceiptTicketData) {
-    if (!printerName) throw new Error('Imprimante reçu non configurée')
+    if (!printerName) throw new BrowserOnlyError('Imprimante reçu non configurée')
     let receipt: string
     try {
         receipt = buildReceipt(ticket)

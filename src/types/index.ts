@@ -25,5 +25,7 @@ export interface PosOrder {
     status: OrderStatus | string; order_type: OrderType | string; table_id: string | null; note: string | null
     subtotal: number; discount: number; total: number; created_at: string
     restaurant_tables: { name: string } | null; order_items: OrderItem[]
+    /** Absents d'une commande gardée sur cet appareil. */
+    payments?: Payment[]
 }
 export interface PosProps { categories: Category[]; products: Product[]; tables: RestaurantTable[]; profile: PosProfile }

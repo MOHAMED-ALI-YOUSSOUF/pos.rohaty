@@ -55,11 +55,8 @@ import { OfflineBanner } from '@/components/pos/connection-status'
 import { ProductImage } from '@/components/pos/product-image'
 import { CategoryNavigation } from '@/components/pos/category-navigation'
 import { printKitchenTicket, printReceipt } from '@/lib/printing/qz'
-import { openTicket } from '@/lib/printing/ticket'
-import type { TicketRef } from '@/lib/printing/ticket'
+import { usePrintTicket } from '@/lib/printing/use-print-ticket'
 import './pos.css'
-
-const PRINT_TIMEOUT_MS = 15_000
 
 /**
  * `offline` : caisse rouverte sans Internet depuis la copie locale. Elle vend aux prix de cette
@@ -95,7 +92,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
     const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
     /** Vrai tant que la réponse du serveur est attendue. */
     const [submitting, setSubmitting] = useState(false)
-    const [printing, setPrinting] = useState(false)
+    const { printing, printTicket } = usePrintTicket()
     const router = useRouter()
 
     const connected = useConnectionStore((state) => state.online)
@@ -240,32 +237,6 @@ export function PosClient({ categories, products, tables, profile, offline = fal
         }
     }
 
-    /** Imprime avec QZ Tray ou, à défaut, avec le navigateur. */
-    const printTicket = async (ticket: TicketRef, label: string, print: () => Promise<void>) => {
-        const name = ticket.kind === 'receipt' ? 'client' : 'cuisine'
-        // Toujours proposé : le navigateur peut bloquer une fenêtre qui s'ouvre sans appui.
-        const action = { label: 'Ouvrir le ticket', onClick: () => openTicket(ticket) }
-        setPrinting(true)
-        // Une imprimante muette ne doit ni retenir la caisse, ni laisser croire que le ticket est sorti.
-        const giveUp = setTimeout(() => {
-            setPrinting(false)
-            toast.warning(`L’imprimante ne répond pas. Vérifiez le ticket ${name} de la commande ${label}.`, { duration: 15_000, action })
-        }, PRINT_TIMEOUT_MS)
-        try {
-            await print()
-            toast.success(`Ticket ${name} envoyé à l’imprimante`)
-        } catch (error: unknown) {
-            console.error(error)
-            toast.error(`Commande ${label} enregistrée, mais son ticket ${name} n’est pas parti à l’imprimante.`, {
-                description: error instanceof Error ? error.message : undefined, duration: 15_000, action,
-            })
-            openTicket(ticket)
-        } finally {
-            clearTimeout(giveUp)
-            setPrinting(false)
-        }
-    }
-
     /** Nouvelle vente (`method` nul : cuisine). Un double appui ne crée pas deux identifiants. */
     const startSale = (method: PaymentMethod | null, received: number | null = null) => {
         if (useOrderStore.getState().submission) return
@@ -369,6 +340,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                             currency={profile.currency}
                             restaurantName={profile.restaurantName}
                             receiptPrinterName={profile.receiptPrinterName}
+                            kitchenPrinterName={profile.kitchenPrinterName}
                             enabledPaymentMethods={profile.enabledPaymentMethods}
                             maxDiscount={discountLimit(profile)}
                             cashDrawer={profile.cashDrawer}
@@ -376,6 +348,7 @@ export function PosClient({ categories, products, tables, profile, offline = fal
                             sellerId={profile.id}
                             terminalId={terminalId}
                             online={online}
+                            printing={printing}
                             onPrint={printTicket}
                             onBackToCart={() => {
                                 setPanel('cart')

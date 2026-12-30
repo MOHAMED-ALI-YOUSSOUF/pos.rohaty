@@ -132,4 +132,10 @@ export async function simulateQz(context: BrowserContext) {
     })
     return { printed, restart: () => connection?.close() }
 }
+/** Aucun QZ Tray sur l'appareil, ou le navigateur interdit de le joindre : la connexion est refusée, jusqu'à `startQz`. */
+export const refuseQz = (context: BrowserContext) => context.addInitScript(() => {
+    class Refused { static CLOSED = 3; onerror?: (event: Event) => void; constructor() { setTimeout(() => this.onerror?.(new Event('error'))) } close() {} }
+    window.WebSocket = new Proxy(window.WebSocket, { construct: (Real, [url]) => 'qzStarted' in window ? new Real(url) : new Refused() })
+})
+export const startQz = (page: Page) => page.evaluate(() => { Object.assign(window, { qzStarted: true }) })
 export const usePrinter = (request: APIRequestContext) => sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test', kitchen_printer_name = 'Imprimante de test'`)
