@@ -4,7 +4,7 @@ import { PAYMENT_METHOD_LABEL } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
 
 export interface ThermalItem { name: string; quantity: number; unitPrice?: number; total?: number; note?: string | null }
-export interface KitchenTicketData { restaurantName: string; orderNumber: number; tableLabel: string; createdAt?: string; note?: string | null; items: ThermalItem[] }
+export interface KitchenTicketData { restaurantName: string; orderLabel: string; tableLabel: string; createdAt?: string; note?: string | null; items: ThermalItem[] }
 export interface ReceiptTicketData extends KitchenTicketData { currency: string; subtotal: number; discount: number; total: number; paymentMethod: PaymentMethod; receivedAmount: number; changeAmount: number }
 
 let connectionPromise: Promise<typeof import('qz-tray')> | null = null
@@ -12,6 +12,17 @@ let connectionPromise: Promise<typeof import('qz-tray')> | null = null
 async function loadQz() {
     if (typeof window === 'undefined') throw new Error('QZ Tray est disponible uniquement dans le navigateur')
     return (await import('qz-tray')).default
+}
+
+/**
+ * Charge la bibliothèque d'impression à l'avance : sans Internet, il serait trop tard. À la première
+ * ouverture, attend le Service Worker : lui seul la garde sur l'appareil.
+ */
+export function preloadQz() {
+    const load = () => { loadQz().catch((error) => console.error('Impression non préparée', error)) }
+    const { serviceWorker } = navigator
+    if (!serviceWorker || serviceWorker.controller) load()
+    else serviceWorker.addEventListener('controllerchange', load, { once: true })
 }
 
 export async function connectQz() {
@@ -64,7 +75,7 @@ const ticketDate = (createdAt?: string) => new Date(createdAt || Date.now())
 
 function commonHeader(ticket: KitchenTicketData, title: string) {
     const date = ticketDate(ticket.createdAt)
-    return [center(ticket.restaurantName.toUpperCase()), center(title), divider, line(`#${ticket.orderNumber} ${clean(ticket.tableLabel).toUpperCase()}`, date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })), date.toLocaleDateString('fr-FR'), divider]
+    return [center(ticket.restaurantName.toUpperCase()), center(title), divider, line(`${ticket.orderLabel} ${clean(ticket.tableLabel).toUpperCase()}`, date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })), date.toLocaleDateString('fr-FR'), divider]
 }
 
 function buildKitchenTicket(ticket: KitchenTicketData) {

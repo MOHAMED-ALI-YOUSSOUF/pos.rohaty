@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { readTerminal, saveTerminal } from './db'
+import { readTerminal, saveTerminalNumber } from './db'
 import type { Terminal } from './db'
 
 const RETRY_MS = 10_000
@@ -12,9 +12,7 @@ async function identifyTerminal(restaurantId: string, online: boolean) {
 
     const { data, error } = await createClient().rpc('register_terminal', { p_terminal_id: terminal.id })
     if (error) throw error
-    const registered: Terminal = { ...terminal, number: data }
-    await saveTerminal(restaurantId, registered)
-    return registered
+    return saveTerminalNumber(restaurantId, terminal, data)
 }
 
 /** `null` tant que la caisse n'est pas identifiée : elle peut vendre quand même. */

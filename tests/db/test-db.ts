@@ -5,11 +5,12 @@ import { PGlite } from '@electric-sql/pglite'
 const PRODUCTION = ['./schema.sql', '../../supabase/migrations/202612290001_secure_profiles_and_payment_methods.sql']
 const STEP_1 = '../../supabase/migrations/202612290002_atomic_sales_and_roles.sql'
 const STEP_2 = '../../supabase/migrations/202612290003_close_direct_writes.sql'
+const OFFLINE_SALES = '../../supabase/migrations/202612300001_offline_sales.sql'
 const STAGES = {
   production: PRODUCTION,
   /** Entre les deux étapes : l'ancienne version de l'application tourne encore. */
-  transition: [...PRODUCTION, STEP_1],
-  final: [...PRODUCTION, STEP_1, STEP_2],
+  transition: [...PRODUCTION, STEP_1, OFFLINE_SALES],
+  final: [...PRODUCTION, STEP_1, STEP_2, OFFLINE_SALES],
 }
 
 /** Deux restaurants indépendants, chacun avec son propriétaire et une commande. */

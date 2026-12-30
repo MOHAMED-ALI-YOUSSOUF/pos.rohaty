@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
+import { SalesToReview } from '@/components/dashboard/sales-to-review'
 import { OrdersHistoryClient } from './orders-history-client'
 import type { Restaurant } from '@/types'
 import { getHistoryRange } from '@/lib/date-range'
@@ -31,18 +32,7 @@ export default async function DashboardOrdersPage({ searchParams }: { searchPara
 
     let ordersQuery = supabase
         .from('orders')
-        .select(
-            `
-      id,
-      order_number,
-      status,
-      order_type,
-      total,
-      created_at,
-      restaurant_tables(name),
-      payments(method, amount)
-    `
-        )
+        .select('*, restaurant_tables(name), payments(method, amount)')
         .eq('restaurant_id', profile.restaurant_id)
         .gte('created_at', range.from.toISOString())
         .lte('created_at', range.to.toISOString())
@@ -52,14 +42,17 @@ export default async function DashboardOrdersPage({ searchParams }: { searchPara
     const { data: orders } = await ordersQuery.limit(500)
 
     return (
-        <OrdersHistoryClient
-            key={`${range.from.toISOString()}-${range.to.toISOString()}-${status}`}
-            orders={orders || []}
-            currency={restaurant?.currency || 'FDJ'}
-            status={status}
-            period={range.period}
-            from={range.fromDate}
-            to={range.toDate}
-        />
+        <>
+            <SalesToReview restaurantId={profile.restaurant_id} currency={restaurant?.currency || 'FDJ'} />
+            <OrdersHistoryClient
+                key={`${range.from.toISOString()}-${range.to.toISOString()}-${status}`}
+                orders={orders || []}
+                currency={restaurant?.currency || 'FDJ'}
+                status={status}
+                period={range.period}
+                from={range.fromDate}
+                to={range.toDate}
+            />
+        </>
     )
 }

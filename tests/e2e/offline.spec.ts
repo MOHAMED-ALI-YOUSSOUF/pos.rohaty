@@ -1,35 +1,9 @@
-import type { BrowserContext, Page } from '@playwright/test'
+import type { BrowserContext } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
-import { button, cart, chooseTakeaway, expect, login, loseNextResponse, openPos, payCash, product, signIn, sql, test } from './fixtures'
+import {
+    button, cart, cartSaved, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, serviceWorkerReady, signIn, sql, test,
+} from './fixtures'
 import { IDS } from './ids'
-
-const OFFLINE = 'Hors connexion.'
-const serviceWorkerReady = (page: Page) => page.waitForFunction(() => navigator.serviceWorker.controller !== null)
-
-type LocalCart = { items: { quantity: number }[]; submission: { orderId: string } | null }
-
-/** Contenu de la base locale, sans passer par le code testé. */
-const readLocal = (page: Page) => page.evaluate(() => new Promise<{ register: unknown[]; carts: Record<string, LocalCart> }>((resolve, reject) => {
-    const opening = indexedDB.open('rohaty-pos')
-    opening.onerror = () => reject(opening.error)
-    opening.onsuccess = () => {
-        const db = opening.result
-        const transaction = db.transaction(['register', 'carts'])
-        const register = transaction.objectStore('register').getAll()
-        const keys = transaction.objectStore('carts').getAllKeys()
-        const carts = transaction.objectStore('carts').getAll()
-        transaction.oncomplete = () => {
-            db.close()
-            resolve({ register: register.result, carts: Object.fromEntries(keys.result.map((key, i) => [key, carts.result[i]])) })
-        }
-    }
-}))
-
-/** Attend que le panier soit réellement écrit sur l'appareil. */
-const cartSaved = (page: Page, quantity: number) => expect.poll(async () => {
-    const saved: LocalCart | undefined = (await readLocal(page)).carts[IDS.profile]
-    return saved?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0
-}).toBe(quantity)
 
 /** Le Wi-Fi fonctionne, mais Supabase est injoignable : `navigator.onLine` reste vrai. */
 const cutSupabase = (context: BrowserContext) => context.route(`${MOCK_URL}/**`, (route) => route.abort())
@@ -147,7 +121,7 @@ test('la caisse vend normalement si le stockage local est refusé', async ({ pag
     expect((await mockState()).payments).toHaveLength(1)
 })
 
-test('coupure pendant une commande : tout reste modifiable, rien ne part, puis la vente reprend', async ({ page, context, mockState }) => {
+test('coupure pendant une commande : tout reste modifiable, puis la vente reprend', async ({ page, context, mockState }) => {
     await openPos(page)
     await expect(page.getByText('En ligne')).toBeVisible()
     await product(page, 'Riz au poulet').click()
@@ -155,13 +129,11 @@ test('coupure pendant une commande : tout reste modifiable, rien ne part, puis l
 
     await context.setOffline(true)
     await expect(page.getByText(OFFLINE)).toBeVisible()
-    await expect(button(page, 'Cuisine')).toBeDisabled()
-    await expect(button(page, 'Encaisser')).toBeDisabled()
     await product(page, 'Jus de mangue').click()
     await expect(cart(page).getByText(/^3\s100 FDJ$/)).toBeVisible()
 
     await page.getByRole('button', { name: 'Commandes' }).click()
-    await expect(cart(page).getByText(/Liste indisponible hors connexion/)).toBeVisible()
+    await expect(cart(page).getByText('Hors connexion : commandes de cette caisse seulement.')).toBeVisible()
     await page.getByRole('button', { name: 'Nouvelle' }).first().click()
     await page.getByRole('button', { name: 'Sortie' }).click()
     await expect(page.getByRole('dialog').getByRole('button', { name: 'Retirer de la caisse' })).toBeDisabled()
@@ -188,7 +160,7 @@ test('détecte une panne d’Internet même si le Wi-Fi reste actif', async ({ p
     await expect(page.getByText(OFFLINE)).toHaveCount(0, { timeout: 12_000 })
 })
 
-test('sans Internet, la caisse se rouvre avec son panier, ne vend rien, puis reprend seule', async ({ page, context, mockState }) => {
+test('sans Internet, la caisse se rouvre avec son panier, puis reprend seule', async ({ page, context, mockState }) => {
     await openPos(page)
     await serviceWorkerReady(page)
     await product(page, 'Riz au poulet').click()
@@ -201,8 +173,6 @@ test('sans Internet, la caisse se rouvre avec son panier, ne vend rien, puis rep
     await expect(page.getByText('Resto Test')).toBeVisible()
     await product(page, 'Jus de mangue').click()
     await expect(cart(page).getByText(/^3\s100 FDJ$/)).toBeVisible()
-    await expect(button(page, 'Cuisine')).toBeDisabled()
-    await expect(button(page, 'Encaisser')).toBeDisabled()
     await cartSaved(page, 2)
 
     // Fermeture puis réouverture, toujours sans Internet.
@@ -242,7 +212,7 @@ test('la déconnexion efface tout : hors connexion, la caisse ne se rouvre plus'
     await page.goto('/dashboard')
     await page.getByRole('button', { name: 'Déconnexion' }).click()
     await expect(page).toHaveURL(/\/login$/)
-    expect(await readLocal(page)).toEqual({ register: [], carts: {} })
+    expect(await readLocal(page)).toEqual({ register: [], openOrders: [], sales: [], carts: {} })
 
     await context.setOffline(true)
     await page.goto('/pos')

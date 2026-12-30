@@ -15,6 +15,7 @@ type OrderItem = {
 type Order = {
     id: string
     order_number: number
+    offline_number?: string | null
     order_type: string
     note: string | null
     created_at: string
@@ -94,7 +95,7 @@ export function KitchenTicket({ order }: { order: Order }) {
                 {/* Infos commande */}
                 <div className="px-3 py-3 space-y-1">
                     <div className="flex justify-between items-baseline">
-                        <span className="text-xl font-black">#{order.order_number}</span>
+                        <span className="text-xl font-black">#{order.order_number}{order.offline_number && ` (${order.offline_number})`}</span>
                         <span className="text-sm font-bold">{timeStr}</span>
                     </div>
                     <p className="text-base font-black uppercase tracking-wide">

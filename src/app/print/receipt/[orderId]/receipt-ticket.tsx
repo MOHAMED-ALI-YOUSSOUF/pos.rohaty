@@ -25,6 +25,7 @@ type Payment = {
 type Order = {
   id: string
   order_number: number
+  offline_number?: string | null
   order_type: string
   total: number
   subtotal: number
@@ -102,7 +103,7 @@ export function ReceiptTicket({ order }: { order: Order }) {
         {/* Infos */}
         <div className="px-3 py-3 space-y-0.5 text-sm">
           <div className="flex justify-between">
-            <span className="font-bold">CMD #{order.order_number}</span>
+            <span className="font-bold">CMD #{order.order_number}{order.offline_number && ` (${order.offline_number})`}</span>
             <span className="text-xs">{timeStr}</span>
           </div>
           <p className="font-semibold uppercase">{tableLabel}</p>

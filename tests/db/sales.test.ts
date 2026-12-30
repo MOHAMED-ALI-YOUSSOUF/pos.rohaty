@@ -281,6 +281,7 @@ describe('isolation et rôles', () => {
       where pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', oid, 'execute') order by 1`)
     expect(rows.map(({ name }) => name)).toEqual([
       'cancel_order', 'create_order', 'create_restaurant', 'get_my_restaurant_id', 'handle_updated_at', 'my_restaurant_id_as', 'pay_order', 'register_terminal',
+      'review_sync_operation', 'sync_sale',
     ])
     const open = await db.query(`select proname from pg_proc
       where pronamespace = 'public'::regnamespace and prosecdef and has_function_privilege('anon', oid, 'execute')`)

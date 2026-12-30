@@ -1,0 +1,415 @@
+import type { BrowserContext, Page } from '@playwright/test'
+import { MOCK_URL } from '../../playwright.config'
+import {
+    button, cart, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, serviceWorkerReady, signIn, sql, test,
+} from './fixtures'
+import { IDS } from './ids'
+
+/** Ventes sans Internet : gardées sur la caisse, envoyées une seule fois, jamais perdues. */
+
+const SYNC = `${MOCK_URL}/rest/v1/rpc/sync_sale`
+
+/** Caisse prête à vendre sans Internet : elle a son numéro et ses fichiers. */
+async function openReadyPos(page: Page) {
+    await openPos(page)
+    await expect(page.getByText('Caisse 1')).toBeVisible()
+    await serviceWorkerReady(page)
+}
+async function goOffline(page: Page, context: BrowserContext) {
+    await context.setOffline(true)
+    await expect(page.getByText(OFFLINE)).toBeVisible()
+}
+async function goOnline(page: Page, context: BrowserContext) {
+    await context.setOffline(false)
+    await expect(page.getByText(OFFLINE)).toHaveCount(0, { timeout: 20_000 })
+}
+/** Un riz à emporter dans le panier. */
+async function fillCart(page: Page) {
+    if (await button(page, 'Nouvelle').isVisible()) await button(page, 'Nouvelle').click()
+    await product(page, 'Riz au poulet').click()
+    await chooseTakeaway(page)
+}
+const waiting = async (page: Page) => (await readLocal(page)).sales
+/** Encaisse en espèces la première commande de la liste. */
+async function payFirstOrder(page: Page) {
+    await button(page, 'Encaisser').first().click()
+    await cart(page).getByRole('spinbutton').fill('5000')
+    await button(page, 'Encaisser').click()
+}
+
+test('une vente en espèces sans Internet est gardée, puis envoyée une seule fois', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText('Commande C1-001 encaissée hors connexion')).toBeVisible()
+    await expect(page.getByText(/1 vente à envoyer au retour d’Internet/)).toBeVisible()
+    await expect(cart(page).getByText('C1-001')).toBeVisible()
+    expect(await waiting(page)).toMatchObject([{ label: 'C1-001', total: 2300, received: 10000, restaurantId: IDS.restaurant, sellerId: IDS.profile }])
+    expect((await readLocal(page)).carts).toEqual({})
+    expect((await mockState()).orders).toEqual([])
+
+    // Une seconde vente prend le numéro suivant.
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText('Commande C1-002 encaissée hors connexion')).toBeVisible()
+
+    await goOnline(page, context)
+    await expect(page.getByText('2 ventes hors connexion envoyées')).toBeVisible()
+    await expect.poll(() => waiting(page)).toEqual([])
+    const { orders, payments, order_items, sync_operations, terminals } = await mockState()
+    expect(orders).toMatchObject([
+        { offline_number: 'C1-001', status: 'PAID', total: 2300, terminal_id: terminals[0].id, created_by: IDS.profile },
+        { offline_number: 'C1-002', status: 'PAID', total: 2300 },
+    ])
+    expect(payments).toMatchObject([{ method: 'CASH', amount: 2300, received_amount: 10000, change_amount: 7700 }, { method: 'CASH' }])
+    expect(order_items).toHaveLength(2)
+    expect(sync_operations).toMatchObject([{ issues: [], needs_review: false }, { issues: [], needs_review: false }])
+    await expect(cart(page).getByText('(ticket C1-001)')).toBeVisible()
+})
+
+test('caisse rouverte sans Internet : elle vend, survit à une fermeture et envoie tout au retour', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await context.setOffline(true)
+    await page.reload()
+    await expect(page.getByText(OFFLINE)).toBeVisible()
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText('Commande C1-001 encaissée hors connexion')).toBeVisible()
+    await page.close()
+
+    const reopened = await context.newPage()
+    await reopened.goto('/pos')
+    await expect(reopened.getByText(/1 vente à envoyer/)).toBeVisible()
+    await expect(cart(reopened).getByText('Cliquez sur un produit')).toBeVisible()
+    await fillCart(reopened)
+    await button(reopened, 'Cuisine').click()
+    await expect(reopened.getByText('Commande C1-002 gardée hors connexion')).toBeVisible()
+
+    await goOnline(reopened, context)
+    await expect.poll(() => waiting(reopened), { timeout: 15_000 }).toEqual([])
+    expect((await mockState()).orders).toMatchObject([{ offline_number: 'C1-001', status: 'PAID' }, { offline_number: 'C1-002', status: 'SENT_TO_KITCHEN' }])
+    expect((await mockState()).payments).toHaveLength(1)
+})
+
+test('une commande en cuisine, en ligne ou non, s’encaisse en espèces sans Internet', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await fillCart(page)
+    await button(page, 'Cuisine').click()
+    await expect(page.getByText('Commande #1 envoyée')).toBeVisible()
+    await expect.poll(async () => (await readLocal(page)).openOrders).toHaveLength(1)
+
+    await goOffline(page, context)
+    await fillCart(page)
+    await button(page, 'Cuisine').click()
+    await expect(page.getByText('Commande C1-001 gardée hors connexion')).toBeVisible()
+
+    // La plus récente d'abord : C1-001, puis #1.
+    for (const label of ['C1-001', '#1']) {
+        await payFirstOrder(page)
+        await expect(page.getByText(`Commande ${label} payée hors connexion`)).toBeVisible()
+    }
+    await expect(cart(page).getByText('Aucune')).toBeVisible()
+    expect(await waiting(page)).toHaveLength(3)
+
+    await goOnline(page, context)
+    await expect.poll(() => waiting(page)).toEqual([])
+    const { orders, payments } = await mockState()
+    expect(orders).toMatchObject([{ order_number: 1, status: 'PAID', offline_number: null }, { status: 'PAID', offline_number: 'C1-001' }])
+    expect(payments).toMatchObject([{ received_amount: 5000 }, { received_amount: 5000 }])
+})
+
+test('sans Internet, aucun paiement électronique ni annulation n’est possible', async ({ page, context }) => {
+    await openReadyPos(page)
+    await fillCart(page)
+    await button(page, 'Cuisine').click()
+    await expect(page.getByText('Commande #1 envoyée')).toBeVisible()
+    await goOffline(page, context)
+
+    await expect(button(page, 'Annuler')).toBeDisabled()
+    await button(page, 'Encaisser').click()
+    await expect(button(page, 'Waafi')).toBeDisabled()
+    await cart(page).getByRole('button').first().click()
+
+    await fillCart(page)
+    await button(page, 'Encaisser').click()
+    await expect(page.getByRole('dialog').getByRole('button', { name: 'Waafi' })).toBeDisabled()
+    await expect(page.getByRole('dialog').getByText(/espèces seulement/)).toBeVisible()
+})
+
+test('réponse perdue pendant l’envoi : la vente repart et n’est comptée qu’une fois', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText(/encaissée hors connexion/)).toBeVisible()
+
+    await loseNextResponse(context, 'rpc/sync_sale')
+    await goOnline(page, context)
+    await expect.poll(async () => (await mockState()).orders).toHaveLength(1)
+    await expect(page.getByText('Vente C1-001 envoyée')).toBeVisible({ timeout: 20_000 })
+    expect(await waiting(page)).toEqual([])
+    const { orders, payments, sync_operations } = await mockState()
+    expect([orders.length, payments.length, sync_operations.length]).toEqual([1, 1, 1])
+})
+
+test('vente en ligne sans réponse, puis coupure : elle continue hors connexion sans doublon', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await fillCart(page)
+    await loseNextResponse(context, 'rpc/create_order')
+    await payCash(page)
+    await expect(cart(page).getByText(/Réponse du serveur non reçue/)).toBeVisible()
+
+    await goOffline(page, context)
+    await button(page, 'Continuer hors connexion').click()
+    await expect(page.getByText('Commande C1-001 encaissée hors connexion')).toBeVisible()
+
+    await goOnline(page, context)
+    await expect.poll(() => waiting(page)).toEqual([])
+    const { orders, payments, sync_operations } = await mockState()
+    expect(orders).toMatchObject([{ order_number: 1, status: 'PAID', offline_number: 'C1-001' }])
+    expect(payments).toHaveLength(1)
+    expect(sync_operations).toMatchObject([{ issues: [], needs_review: false }])
+})
+
+test('paiement électronique sans réponse, puis coupure : jamais confirmé hors connexion', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await fillCart(page)
+    // L'envoi n'arrive pas au serveur.
+    await context.route(`${MOCK_URL}/rest/v1/rpc/create_order`, (route) => route.abort())
+    await button(page, 'Encaisser').click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Waafi' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Confirmer l’encaissement' }).click()
+    await expect(cart(page).getByText(/Réponse du serveur non reçue/)).toBeVisible()
+
+    await goOffline(page, context)
+    await expect(cart(page).getByText(/le paiement Waafi n’est pas confirmé/)).toBeVisible()
+    await button(page, 'Continuer hors connexion').click()
+    await expect(page.getByText(/paiement Waafi non confirmé/)).toBeVisible()
+    expect(await waiting(page)).toMatchObject([{ received: null }])
+    await expect(button(page, 'Encaisser')).toBeEnabled()
+
+    await goOnline(page, context)
+    await expect.poll(() => waiting(page)).toEqual([])
+    expect(await mockState()).toMatchObject({ orders: [{ status: 'SENT_TO_KITCHEN' }], payments: [] })
+})
+
+test('payée ailleurs pendant la coupure : rien n’est écrasé, le gérant vérifie', async ({ page, context, otherRegister, mockState }) => {
+    await openReadyPos(page)
+    await fillCart(page)
+    await button(page, 'Cuisine').click()
+    await expect(page.getByText('Commande #1 envoyée')).toBeVisible()
+    await expect.poll(async () => (await readLocal(page)).openOrders).toHaveLength(1)
+    await goOffline(page, context)
+
+    const other = await otherRegister.newPage()
+    await openPos(other)
+    await other.getByRole('button', { name: 'Commandes' }).click()
+    await button(other, 'Encaisser').click()
+    await button(other, 'Waafi').click()
+    await button(other, 'Encaisser').click()
+    await expect(other.getByText('Commande #1 payée')).toBeVisible()
+
+    await payFirstOrder(page)
+    await expect(page.getByText('Commande #1 payée hors connexion')).toBeVisible()
+    await goOnline(page, context)
+    await expect(page.getByText(/déjà payée sur une autre caisse/)).toBeVisible()
+    expect((await mockState()).payments).toMatchObject([{ method: 'WAAFI', amount: 2300 }])
+
+    await page.goto('/dashboard')
+    await expect(page.getByText('À vérifier : 1 vente hors connexion')).toBeVisible()
+    await expect(page.getByText(/5\s000 FDJ reçus en espèces alors que la commande était déjà payée/)).toBeVisible()
+    await page.getByRole('button', { name: 'Marquer comme vérifiée' }).click()
+    await expect(page.getByText(/À vérifier/)).toHaveCount(0)
+    expect((await mockState()).sync_operations).toMatchObject([{ needs_review: false, reviewed_by: IDS.profile }])
+})
+
+test('prix modifié pendant la coupure : le prix encaissé est gardé et signalé', async ({ page, context, request, mockState }) => {
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText(/encaissée hors connexion/)).toBeVisible()
+    await sql(request, `update products set price = 2500 where id = '${IDS.rice}'`)
+
+    await goOnline(page, context)
+    await expect.poll(async () => (await mockState()).orders).toMatchObject([{ total: 2300, status: 'PAID' }])
+    await page.goto('/dashboard/orders')
+    await expect(page.getByText(/Riz au poulet \(2300 au lieu de 2500\)/)).toBeVisible()
+    await expect(page.getByRole('cell', { name: /#1\s*C1-001/ })).toBeVisible()
+    await expect(page.getByText(/Reçue à/)).toBeVisible()
+})
+
+test('un autre restaurant sur la même caisse n’envoie jamais les ventes du premier', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText(/encaissée hors connexion/)).toBeVisible()
+
+    // Session expirée pendant la coupure ; un autre restaurant se connecte.
+    await page.goto('about:blank')
+    await context.clearCookies()
+    await context.setOffline(false)
+    const attempts: string[] = []
+    page.on('request', (request) => { if (request.url() === SYNC) attempts.push(request.url()) })
+    await login(page, 'autre@test.local')
+    await page.goto('/pos')
+    await expect(page.getByText('Autre Resto')).toBeVisible()
+    await expect(page.getByText(/ventes d’un autre restaurant attendent/)).toBeVisible()
+    expect(await waiting(page)).toHaveLength(1)
+    expect(attempts).toEqual([])
+    expect((await mockState()).orders).toEqual([])
+
+    await context.clearCookies()
+    await openPos(page)
+    await expect.poll(() => waiting(page)).toEqual([])
+    expect((await mockState()).orders).toMatchObject([{ restaurant_id: IDS.restaurant, offline_number: 'C1-001' }])
+})
+
+test('la déconnexion prévient des ventes à envoyer et ne les efface pas', async ({ page, context }) => {
+    // Le serveur refuse tout envoi : la mise à jour de la base n'a pas encore été faite.
+    await context.route(SYNC, (route) => route.fulfill({ status: 404, json: { code: 'PGRST202', message: 'Could not find the function' }, headers: { 'Access-Control-Allow-Origin': '*' } }))
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText(/encaissée hors connexion/)).toBeVisible()
+    await goOnline(page, context)
+    await expect(page.getByText(/pas encore prêt à recevoir les ventes/).first()).toBeVisible()
+
+    await page.goto('/dashboard')
+    await expect(page.getByText(/1 vente hors connexion à envoyer/)).toBeVisible()
+    page.once('dialog', (dialog) => { expect(dialog.message()).toContain('pas encore envoyées : 1'); void dialog.dismiss() })
+    await page.getByRole('button', { name: 'Déconnexion' }).click()
+    await expect(page).toHaveURL(/\/dashboard$/)
+
+    page.once('dialog', (dialog) => dialog.accept())
+    await page.getByRole('button', { name: 'Déconnexion' }).click()
+    await expect(page).toHaveURL(/\/login$/)
+    expect(await waiting(page)).toHaveLength(1)
+
+    // Le tableau de bord suffit à les envoyer.
+    await context.unroute(SYNC)
+    await login(page)
+    await expect(page.getByText('Vente C1-001 envoyée')).toBeVisible()
+    expect(await waiting(page)).toEqual([])
+})
+
+test('un serveur envoie ses commandes ; l’encaissement d’un collègue attend un caissier', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText(/encaissée hors connexion/)).toBeVisible()
+    await page.goto('about:blank')
+    await context.clearCookies()
+    await context.setOffline(false)
+
+    await signIn(page, 'serveur@test.local')
+    await page.getByRole('button', { name: 'Commandes' }).click()
+    await expect(cart(page).getByText(/Un caissier ou le gérant doit se connecter/)).toBeVisible()
+    await goOffline(page, context)
+    await fillCart(page)
+    await button(page, 'Cuisine').click()
+    await expect(page.getByText('Commande C1-002 gardée hors connexion')).toBeVisible()
+    await goOnline(page, context)
+    await expect.poll(async () => (await mockState()).orders).toMatchObject([{ offline_number: 'C1-002', created_by: IDS.waiterProfile }])
+    expect(await waiting(page)).toMatchObject([{ label: 'C1-001', received: 10000 }])
+})
+
+test('un refus n’empêche pas les ventes suivantes de partir', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await goOffline(page, context)
+    for (const label of ['C1-001', 'C1-002']) {
+        await fillCart(page)
+        await payCash(page)
+        await expect(page.getByText(`Commande ${label} encaissée hors connexion`)).toBeVisible()
+    }
+    await context.route(SYNC, async (route) => {
+        if (route.request().postDataJSON().p_offline_number !== 'C1-001') return route.continue()
+        await route.fulfill({ status: 400, json: { code: 'P0001', message: 'INVALID_ORDER' }, headers: { 'Access-Control-Allow-Origin': '*' } })
+    })
+    await goOnline(page, context)
+    await expect(page.getByText('Vente C1-002 envoyée')).toBeVisible()
+    expect(await waiting(page)).toMatchObject([{ label: 'C1-001', attempts: 1 }])
+
+    await context.unroute(SYNC)
+    await page.getByRole('button', { name: 'Envoyer', exact: true }).click()
+    await expect(page.getByText('Vente C1-001 envoyée')).toBeVisible()
+    expect((await mockState()).orders).toHaveLength(2)
+})
+
+test('une réponse vide ne confirme rien : la vente reste sur la caisse', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText(/encaissée hors connexion/)).toBeVisible()
+    await context.route(SYNC, (route) => route.fulfill({ status: 200, body: '', headers: { 'Access-Control-Allow-Origin': '*' } }))
+    await goOnline(page, context)
+    await expect.poll(async () => (await waiting(page))[0]).toMatchObject({ label: 'C1-001', lastError: 'Réponse du serveur non reçue.' })
+    await expect(page.getByText(/envoyée$/)).toHaveCount(0)
+
+    await context.unroute(SYNC)
+    await page.getByRole('button', { name: 'Envoyer', exact: true }).click()
+    await expect(page.getByText('Vente C1-001 envoyée')).toBeVisible()
+    expect((await mockState()).payments).toHaveLength(1)
+})
+
+test('appareil incapable de garder la vente : rien n’est annoncé payé, le panier reste', async ({ page, context }) => {
+    await openReadyPos(page)
+    await fillCart(page)
+    await goOffline(page, context)
+    await page.evaluate(() => { IDBObjectStore.prototype.add = () => { throw new DOMException('plein', 'QuotaExceededError') } })
+    await payCash(page)
+    await expect(page.getByText(/Vente non enregistrée/)).toBeVisible()
+    await expect(page.getByText(/encaissée/)).toHaveCount(0)
+    await expect(cart(page).getByText('Riz au poulet')).toBeVisible()
+    await expect(button(page, 'Encaisser')).toBeEnabled()
+    // Tout ou rien : le numéro provisoire n'a pas été consommé non plus.
+    expect(await waiting(page)).toEqual([])
+    await page.reload()
+    await expect(cart(page).getByText('Riz au poulet')).toBeVisible()
+    await payCash(page)
+    await expect(page.getByText('Commande C1-001 encaissée hors connexion')).toBeVisible()
+})
+
+test('Internet revient pendant un encaissement : la page attend la fin pour se recharger', async ({ page, context, mockState }) => {
+    await openReadyPos(page)
+    await context.setOffline(true)
+    await page.reload()
+    await fillCart(page)
+    await button(page, 'Encaisser').click()
+    await context.setOffline(false)
+    // Plus long que l'intervalle de rechargement.
+    await page.waitForTimeout(8000)
+    await page.getByRole('dialog').getByRole('spinbutton').fill('3000')
+    await page.getByRole('dialog').getByRole('button', { name: 'Confirmer l’encaissement' }).click()
+    await expect(page.getByText('Commande C1-001 encaissée hors connexion')).toBeVisible()
+    await expect.poll(async () => (await mockState()).payments, { timeout: 25_000 }).toMatchObject([{ received_amount: 3000 }])
+})
+
+test('l’imprimante reste joignable sans Internet, même après un rechargement', async ({ page, context, request }) => {
+    await sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test'`)
+    await openReadyPos(page)
+    // La bibliothèque d'impression est gardée sur l'appareil dès l'ouverture.
+    await expect.poll(() => page.evaluate(async () => {
+        for (const name of await caches.keys()) {
+            const cache = await caches.open(name)
+            for (const key of await cache.keys()) if (key.url.includes('/_next/static/') && (await (await cache.match(key))!.text()).includes('qz.io')) return true
+        }
+        return false
+    }), { timeout: 15_000 }).toBe(true)
+    await context.setOffline(true)
+    await page.reload()
+    let calls = 0
+    await context.routeWebSocket(/.*/, (socket) => { calls += 1; return socket.close() })
+    const reopened = await context.newPage()
+    await page.close()
+    await reopened.goto('/pos')
+    await fillCart(reopened)
+    await payCash(reopened)
+    await expect(reopened.getByText(/L’imprimante ne répond pas. Vérifiez le ticket client de la commande C1-001/)).toBeVisible({ timeout: 20_000 })
+    expect(calls).toBeGreaterThan(0)
+})

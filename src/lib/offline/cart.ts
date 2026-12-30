@@ -1,3 +1,4 @@
+import { useOfflineSalesStore } from '@/stores/offline-sales-store'
 import { useOrderStore } from '@/stores/order-store'
 import type { Product, RestaurantTable } from '@/types'
 import { clearLocalData, readCart, saveCart } from './db'
@@ -115,9 +116,15 @@ export function keepCart(
 
 /**
  * Déconnexion volontaire : la personne suivante ne doit rien retrouver sur cet appareil.
- * Une vente à vérifier est gardée, mais seul son vendeur la reverra.
+ * Une vente à vérifier est gardée, mais seul son vendeur la reverra. Les ventes à envoyer
+ * restent aussi : elles partiront avec le prochain compte du même restaurant.
  */
-export function forgetRegister() {
+export function forgetRegister(event: { preventDefault: () => void }) {
+    const waiting = useOfflineSalesStore.getState().sales.length
+    if (waiting > 0 && !window.confirm(`Ventes hors connexion pas encore envoyées : ${waiting}. Elles resteront sur cet appareil jusqu’à la prochaine connexion d’un compte de ce restaurant. Se déconnecter quand même ?`)) {
+        event.preventDefault()
+        return
+    }
     const { submission, clearOrder } = useOrderStore.getState()
     if (!submission) clearOrder()
     clearLocalData().catch((error) => console.error('Données locales non effacées', error))
