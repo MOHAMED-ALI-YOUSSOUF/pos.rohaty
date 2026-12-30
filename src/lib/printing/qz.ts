@@ -1,7 +1,7 @@
 'use client'
 
 import qz from 'qz-tray'
-import { buildKitchenTicket, buildReceipt, buildTest } from './escpos'
+import { buildDrawerOpening, buildKitchenTicket, buildReceipt, buildTest } from './escpos'
 import type { KitchenTicketData, ReceiptTicketData } from './escpos'
 
 /** Connexion en cours, le temps qu'elle aboutisse. Terminée, elle est oubliée : QZ Tray peut redémarrer dans la journée. */
@@ -40,7 +40,20 @@ export async function printKitchenTicket(printerName: string | null | undefined,
 
 export async function printReceipt(printerName: string | null | undefined, ticket: ReceiptTicketData) {
     if (!printerName) throw new Error('Imprimante reçu non configurée')
-    return printRaw(printerName, buildReceipt(ticket))
+    let receipt: string
+    try {
+        receipt = buildReceipt(ticket)
+    } catch (error) {
+        // Le ticket passera par le navigateur, qui ne sait pas ouvrir le tiroir.
+        if (ticket.openDrawer) openCashDrawer(printerName).catch((reason) => console.error('Tiroir-caisse non ouvert', reason))
+        throw error
+    }
+    return printRaw(printerName, receipt)
+}
+
+/** Ouvre le tiroir-caisse branché sur cette imprimante. */
+export async function openCashDrawer(printerName: string) {
+    return printRaw(printerName, buildDrawerOpening())
 }
 
 export async function printTest(printerName: string) {

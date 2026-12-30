@@ -32,7 +32,7 @@ export default async function DashboardOrdersPage({ searchParams }: { searchPara
 
     let ordersQuery = supabase
         .from('orders')
-        .select('*, restaurant_tables(name), payments(method, amount)')
+        .select('*, restaurant_tables(name), payments(method, amount), profiles!discount_by(full_name)')
         .eq('restaurant_id', profile.restaurant_id)
         .gte('created_at', range.from.toISOString())
         .lte('created_at', range.to.toISOString())

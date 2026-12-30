@@ -11,6 +11,8 @@ export interface CreateOrderInput extends Submission {
     orderType: OrderType
     note: string
     items: CartItem[]
+    /** Montant, déjà calculé. */
+    discount: number
     terminalId: string | null
 }
 
@@ -29,6 +31,7 @@ export function createOrder(supabase: SupabaseClient, input: CreateOrderInput) {
         p_note: input.note || null,
         p_method: input.method,
         p_received: input.received,
+        p_discount: input.discount,
         p_terminal_id: input.terminalId,
     })
 }
@@ -37,7 +40,7 @@ export function createOrder(supabase: SupabaseClient, input: CreateOrderInput) {
  * Envoie une vente faite hors connexion. Le serveur l'enregistre une seule fois, à l'heure où elle
  * a eu lieu, et signale ce qui a changé depuis (`issues`).
  */
-export function syncSale(supabase: SupabaseClient, { id, orderId, restaurantId, sellerId, terminalId, label, soldAt, order, method, received }: OfflineSale) {
+export function syncSale(supabase: SupabaseClient, { id, orderId, restaurantId, sellerId, terminalId, label, soldAt, order, method, received, discount }: OfflineSale) {
     return callSale<SaleReceipt & { issues: SyncIssue[] }>(supabase, 'sync_sale', {
         p_operation_id: id,
         p_restaurant_id: restaurantId,
@@ -54,6 +57,7 @@ export function syncSale(supabase: SupabaseClient, { id, orderId, restaurantId, 
         },
         p_method: method,
         p_received: received,
+        p_discount: discount ?? null,
         p_offline_number: order && label,
         p_terminal_id: terminalId,
     })

@@ -1,0 +1,4 @@
+/* Un message de réussite passe par-dessus la caisse : il ne doit pas arrêter le doigt qui touche ce qui est dessous. */
+[data-sonner-toast][data-type='success']:not(:has(button)) {
+  pointer-events: none;
+}

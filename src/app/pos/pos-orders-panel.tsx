@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import {
     AlertDialog,
@@ -18,9 +17,11 @@ import {
 } from '@/components/ui/alert-dialog'
 import { ArrowLeft, CreditCard, Printer } from 'lucide-react'
 import { toast } from 'sonner'
-import { cn } from '@/lib/utils'
+import { discountAmount } from '@/lib/discount'
 import { formatPrice } from '@/lib/formatters'
-import { OfflinePaymentHint } from '@/components/pos/connection-status'
+import { ChoiceButton } from '@/components/pos/amount-field'
+import { PaymentReceived } from '@/components/pos/payment-received'
+import { DiscountRow } from '@/components/pos/discount-dialog'
 import { WaitingSales } from '@/components/pos/waiting-sales'
 import { ORDER_STATUS, ORDER_TYPE, PAYMENT_METHOD, PAYMENT_METHODS } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
@@ -78,6 +79,8 @@ export function PosOrdersPanel({
     restaurantName,
     receiptPrinterName,
     enabledPaymentMethods,
+    maxDiscount,
+    cashDrawer,
     canCash,
     sellerId,
     terminalId,
@@ -90,6 +93,9 @@ export function PosOrdersPanel({
     restaurantName: string
     receiptPrinterName: string | null
     enabledPaymentMethods: PaymentMethod[]
+    /** Remise maximale de ce compte, en %. */
+    maxDiscount: number
+    cashDrawer: boolean
     /** Faux pour un serveur : il ne peut ni encaisser ni annuler. */
     canCash: boolean
     sellerId: string
@@ -110,6 +116,8 @@ export function PosOrdersPanel({
     const [paymentId, setPaymentId] = useState('')
     const [method, setMethod] = useState<PaymentMethod>(defaultPaymentMethod)
     const [received, setReceived] = useState('')
+    /** Remise choisie à l'encaissement, en montant ; `null` : celle de la commande. */
+    const [newDiscount, setNewDiscount] = useState<number | null>(null)
     const [paying, setPaying] = useState(false)
     const [cancelId, setCancelId] = useState<string | null>(null)
     const [cancelLabel, setCancelLabel] = useState('')
@@ -145,6 +153,10 @@ export function PosOrdersPanel({
         return () => { void pending }
     }, [loadOrders, waitingIds])
 
+    const subtotal = Number(selected?.subtotal || 0)
+    const discount = newDiscount ?? Number(selected?.discount || 0)
+    const total = subtotal - discount
+
     // L'écran client suit la commande ouverte pour encaissement, puis revient au panier.
     useEffect(() => {
         if (!selected) return
@@ -153,9 +165,9 @@ export function PosOrdersPanel({
                 name: item.product_name, quantity: item.quantity,
                 unitPrice: Number(item.unit_price), total: Number(item.total),
             })),
-            subtotal: Number(selected.subtotal), discount: Number(selected.discount), tax: 0, total: Number(selected.total),
+            subtotal, discount, tax: 0, total,
         })
-    }, [selected, showOrder])
+    }, [selected, subtotal, discount, total, showOrder])
     useEffect(() => {
         if (selected) return hideOrder
     }, [selected, hideOrder])
@@ -191,10 +203,10 @@ export function PosOrdersPanel({
         setPaymentId(paymentIdOf(order.id))
         setMethod(defaultPaymentMethod)
         setReceived('')
+        setNewDiscount(null)
         setView('pay')
     }
 
-    const total = Number(selected?.total || 0)
     const receivedNum = parseFloat(received) || 0
     const change = method === 'CASH' ? Math.max(0, receivedNum - total) : 0
     const canPay =
@@ -224,7 +236,7 @@ export function PosOrdersPanel({
 
         if (kept) {
             try {
-                await addOfflinePayment({ paymentId, orderId: selected.id, sellerId, method, received: receivedAmount })
+                await addOfflinePayment({ paymentId, orderId: selected.id, sellerId, discount, method, received: receivedAmount })
             } catch (error: unknown) {
                 console.error(error)
                 toast.error(error instanceof OfflineSaleError ? error.message : 'Paiement non enregistré : cet appareil n’arrive pas à le garder. Attendez le retour d’Internet.', { duration: 15_000 })
@@ -234,7 +246,7 @@ export function PosOrdersPanel({
             void offlineSaleAdded(restaurantId)
         } else {
             try {
-                await payOrder(createClient(), { paymentId, orderId: selected.id, method, received: receivedAmount, terminalId })
+                await payOrder(createClient(), { paymentId, orderId: selected.id, method, received: receivedAmount, discount, terminalId })
             } catch (error: unknown) {
                 handleSaleError(error, 'Encaisser')
                 setPaying(false)
@@ -249,8 +261,8 @@ export function PosOrdersPanel({
             restaurantName, orderLabel: label,
             tableLabel: selected.order_type === ORDER_TYPE.TAKEAWAY ? 'À emporter' : selected.restaurant_tables?.name || 'Table', createdAt: selected.created_at,
             items: selected.order_items.map(item => ({ name: item.product_name, quantity: item.quantity, unitPrice: item.unit_price, total: item.total, note: item.note })),
-            currency, subtotal: total, discount: 0, total, paymentMethod: method,
-            receivedAmount, changeAmount: change,
+            currency, subtotal, discount, total, paymentMethod: method,
+            receivedAmount, changeAmount: change, openDrawer: cashDrawer && method === PAYMENT_METHOD.CASH,
         }))
         setPaying(false)
         setView('list')
@@ -288,7 +300,8 @@ export function PosOrdersPanel({
                     <Button
                         variant="ghost"
                         size="icon"
-                        className="h-8 w-8"
+                        className="h-11 w-11"
+                        aria-label="Retour à la liste"
                         onClick={() => {
                             setView('list')
                             setSelected(null)
@@ -305,60 +318,31 @@ export function PosOrdersPanel({
                 </div>
 
                 <div className="flex-1 min-h-0 overflow-y-auto">
-                    <div className="p-3 space-y-3">
-                        {selected.order_items.map((item, i) => (
-                            <div key={i} className="flex justify-between text-sm gap-2">
-                                <span className="min-w-0 break-words">
-                                    {item.quantity}× {item.product_name}
-                                </span>
-                                <span className="font-medium shrink-0">
-                                    {formatPrice(Number(item.total), currency)}
-                                </span>
-                            </div>
-                        ))}
-
-                        <div className="border-t pt-3 flex justify-between font-bold text-lg">
-                            <span>Total</span>
-                            <span className="text-primary">{formatPrice(total, currency)}</span>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 pt-2">
-                            {paymentMethods.map((m) => (
-                                <button
-                                    key={m.id}
-                                    type="button"
-                                    onClick={() => setMethod(m.id)}
-                                    className={cn(
-                                        'h-10 rounded-lg border text-sm font-medium',
-                                        method === m.id
-                                            ? 'bg-primary text-primary-foreground border-primary'
-                                            : 'hover:bg-muted'
-                                    )}
-                                >
-                                    {m.label}
-                                </button>
-                            ))}
-                        </div>
-
-                        {!online && method !== PAYMENT_METHOD.CASH && <OfflinePaymentHint />}
-
-                        {method === 'CASH' && (
-                            <div className="space-y-2 pt-2">
-                                <Label>Montant reçu</Label>
-                                <Input
-                                    type="number"
-                                    min={total}
-                                    value={received}
-                                    onChange={(e) => setReceived(e.target.value)}
-                                    className="h-11 text-lg"
-                                    placeholder={String(total)}
-                                />
-                                <div className="flex justify-between text-sm">
-                                    <span className="text-muted-foreground">Rendu</span>
-                                    <span className="font-bold">{formatPrice(change, currency)}</span>
+                    <div className="grid gap-4 p-3 lg:grid-cols-2">
+                        <div className="space-y-3">
+                            {selected.order_items.map((item, i) => (
+                                <div key={i} className="flex justify-between text-sm gap-2">
+                                    <span className="min-w-0 break-words">
+                                        {item.quantity}× {item.product_name}
+                                    </span>
+                                    <span className="font-medium shrink-0">
+                                        {formatPrice(Number(item.total), currency)}
+                                    </span>
                                 </div>
+                            ))}
+
+                            <DiscountRow subtotal={subtotal} amount={discount} limit={maxDiscount} currency={currency} disabled={paying} onChange={(next) => setNewDiscount(discountAmount(next, subtotal))} />
+
+                            <div className="border-t pt-3 flex justify-between font-bold text-lg">
+                                <span>Total</span>
+                                <span className="text-primary">{formatPrice(total, currency)}</span>
                             </div>
-                        )}
+
+                            <div className="grid grid-cols-3 gap-2">
+                                {paymentMethods.map((m) => <ChoiceButton key={m.id} selected={method === m.id} onClick={() => setMethod(m.id)}>{m.label}</ChoiceButton>)}
+                            </div>
+                        </div>
+                        <PaymentReceived method={method} total={total} currency={currency} online={online} value={received} onChange={setReceived} />
                     </div>
                 </div>
 
@@ -373,7 +357,7 @@ export function PosOrdersPanel({
                     </Button>
                     <Button
                         variant="ghost"
-                        className="w-full text-destructive"
+                        className="h-11 w-full text-destructive"
                         disabled={kept}
                         onClick={() => {
                             setCancelId(selected.id)
@@ -402,7 +386,7 @@ export function PosOrdersPanel({
                 <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
                     Commandes
                 </p>
-                <Button variant="ghost" size="sm" onClick={onBackToCart}>
+                <Button variant="ghost" size="touch" onClick={onBackToCart}>
                     Nouvelle
                 </Button>
             </div>
@@ -412,7 +396,7 @@ export function PosOrdersPanel({
                     value={tableQuery}
                     onChange={(e) => setTableQuery(e.target.value)}
                     placeholder="Rechercher table… (ex: 3, Terrasse)"
-                    className="h-9"
+                    className="h-11"
                 />
             </div>
 
@@ -468,14 +452,14 @@ export function PosOrdersPanel({
                                                 </p>
                                                 <div className="flex gap-2">
                                                     {canCash && <Button
-                                                        size="sm"
+                                                        size="touch"
                                                         className="flex-1"
                                                         onClick={() => startPay(order)}
                                                     >
                                                         Encaisser
                                                     </Button>}
                                                     <Button
-                                                        size="sm"
+                                                        size="touch"
                                                         variant="outline"
                                                         aria-label="Imprimer le ticket cuisine"
                                                         onClick={() => openTicket({ kind: 'kitchen', orderId: order.id, kept: isKeptHere(order) })}
@@ -483,7 +467,7 @@ export function PosOrdersPanel({
                                                         <Printer className="h-3.5 w-3.5" />
                                                     </Button>
                                                     {canCash && <Button
-                                                        size="sm"
+                                                        size="touch"
                                                         variant="ghost"
                                                         className="text-destructive"
                                                         disabled={isKeptHere(order)}
@@ -524,7 +508,7 @@ export function PosOrdersPanel({
                                                     </p>
                                                 </div>
                                                 <Button
-                                                    size="sm"
+                                                    size="touch"
                                                     variant="outline"
                                                     onClick={() => openTicket({ kind: 'receipt', orderId: order.id, kept: false })}
                                                 >

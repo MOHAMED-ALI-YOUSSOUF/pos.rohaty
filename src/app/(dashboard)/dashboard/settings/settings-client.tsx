@@ -15,6 +15,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import { Download } from 'lucide-react'
 import { normalizePaymentMethods, PAYMENT_METHODS, PUBLIC_URL } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
+import { DiscountSettings } from '@/components/dashboard/discount-settings'
 import { PrinterSettings } from '@/components/dashboard/printer-settings'
 
 type Restaurant = {
@@ -31,6 +32,8 @@ type Restaurant = {
     kitchen_printer_name: string | null
     receipt_printer_name: string | null
     enabled_payment_methods: PaymentMethod[] | null
+    cashier_discount_limit: number
+    cash_drawer: boolean
 }
 
 function slugify(text: string) {
@@ -318,7 +321,9 @@ export function SettingsClient({
                 </CardContent>
             </Card>
 
-            <PrinterSettings restaurantId={restaurant.id} initialKitchenPrinter={restaurant.kitchen_printer_name} initialReceiptPrinter={restaurant.receipt_printer_name} canEdit={canEdit} />
+            <DiscountSettings restaurantId={restaurant.id} initialLimit={restaurant.cashier_discount_limit} canEdit={canEdit} />
+
+            <PrinterSettings restaurantId={restaurant.id} initialKitchenPrinter={restaurant.kitchen_printer_name} initialReceiptPrinter={restaurant.receipt_printer_name} initialCashDrawer={restaurant.cash_drawer} canEdit={canEdit} />
 
             {/* Formulaire */}
             <Card>

@@ -6,6 +6,9 @@ const jus = { productId: 'p2', productName: 'Jus de mangue', unitPrice: 800 }
 
 const store = () => useOrderStore.getState()
 
+/** 1 700 avant remise. */
+const fill = () => { store().addItem(samboussa); store().addItem(jus) }
+
 describe('panier POS', () => {
   beforeEach(() => store().clearOrder())
 
@@ -52,12 +55,32 @@ describe('panier POS', () => {
     expect(store()).toMatchObject({ orderType: 'TAKEAWAY', tableId: null, tableName: null })
   })
 
+  it('une remise en pourcentage suit le panier', () => {
+    fill()
+    store().setDiscount({ kind: 'percent', value: 10, limit: 100 })
+    expect(store().getTotal()).toBe(1530)
+    store().updateQuantity('p1', 2)
+    expect(store().getTotal()).toBe(2340)
+  })
+
+  it('un panier vidé perd sa remise : elle ne passe pas au client suivant', () => {
+    fill()
+    store().setDiscount({ kind: 'amount', value: 500, limit: 100 })
+    store().removeItem('p1')
+    expect(store().getTotal()).toBe(300)
+    store().updateQuantity('p2', 0)
+    store().addItem(samboussa)
+    expect(store()).toMatchObject({ discount: null })
+    expect(store().getTotal()).toBe(900)
+  })
+
   it('vide entièrement la commande', () => {
     store().addItem(samboussa)
+    store().setDiscount({ kind: 'percent', value: 10, limit: 100 })
     store().setNote('sans oignons')
     store().setTable('t1', 'Table 1')
     store().clearOrder()
 
-    expect(store()).toMatchObject({ items: [], note: '', tableId: null, orderType: 'DINE_IN' })
+    expect(store()).toMatchObject({ items: [], discount: null, note: '', tableId: null, orderType: 'DINE_IN' })
   })
 })

@@ -6,13 +6,15 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { createClient } from '@/lib/supabase/client'
-import { getPrinters, printTest } from '@/lib/printing/qz'
+import { getPrinters, openCashDrawer, printTest } from '@/lib/printing/qz'
 
-export function PrinterSettings({ restaurantId, initialKitchenPrinter, initialReceiptPrinter, canEdit }: { restaurantId: string; initialKitchenPrinter: string | null; initialReceiptPrinter: string | null; canEdit: boolean }) {
+export function PrinterSettings({ restaurantId, initialKitchenPrinter, initialReceiptPrinter, initialCashDrawer, canEdit }: { restaurantId: string; initialKitchenPrinter: string | null; initialReceiptPrinter: string | null; initialCashDrawer: boolean; canEdit: boolean }) {
     const [printers, setPrinters] = useState<string[]>([])
     const [kitchenPrinter, setKitchenPrinter] = useState(initialKitchenPrinter || '')
     const [receiptPrinter, setReceiptPrinter] = useState(initialReceiptPrinter || '')
+    const [cashDrawer, setCashDrawer] = useState(initialCashDrawer)
     const [status, setStatus] = useState<'idle' | 'connected' | 'unavailable'>('idle')
     const [loading, setLoading] = useState(false)
 
@@ -35,7 +37,7 @@ export function PrinterSettings({ restaurantId, initialKitchenPrinter, initialRe
 
     const save = async () => {
         setLoading(true)
-        const { error } = await createClient().from('restaurants').update({ kitchen_printer_name: kitchenPrinter || null, receipt_printer_name: receiptPrinter || null }).eq('id', restaurantId)
+        const { error } = await createClient().from('restaurants').update({ kitchen_printer_name: kitchenPrinter || null, receipt_printer_name: receiptPrinter || null, cash_drawer: cashDrawer }).eq('id', restaurantId)
         setLoading(false)
         if (error) return toast.error(error.message)
         toast.success('Imprimantes enregistrées')
@@ -47,6 +49,11 @@ export function PrinterSettings({ restaurantId, initialKitchenPrinter, initialRe
         catch (error: unknown) { toast.error(error instanceof Error ? error.message : 'Test impression impossible') }
     }
 
+    const testDrawer = async () => {
+        try { await openCashDrawer(receiptPrinter); toast.success('Ouverture du tiroir demandée') }
+        catch (error: unknown) { toast.error(error instanceof Error ? error.message : 'Le tiroir ne s’est pas ouvert') }
+    }
+
     const options = Array.from(new Set([initialKitchenPrinter, initialReceiptPrinter, ...printers].filter((value): value is string => !!value)))
 
     return <Card>
@@ -56,6 +63,14 @@ export function PrinterSettings({ restaurantId, initialKitchenPrinter, initialRe
             <div className="grid sm:grid-cols-2 gap-4">
                 <div className="space-y-2"><Label>Imprimante cuisine</Label><Select value={kitchenPrinter} onValueChange={value => setKitchenPrinter(value || '')} disabled={!canEdit || options.length === 0}><SelectTrigger><SelectValue placeholder="Détecter les imprimantes" /></SelectTrigger><SelectContent>{options.map(printer => <SelectItem key={printer} value={printer}>{printer}</SelectItem>)}</SelectContent></Select><Button type="button" size="sm" variant="outline" onClick={() => test(kitchenPrinter, 'cuisine')} disabled={!kitchenPrinter}>Tester cuisine</Button></div>
                 <div className="space-y-2"><Label>Imprimante reçu client</Label><Select value={receiptPrinter} onValueChange={value => setReceiptPrinter(value || '')} disabled={!canEdit || options.length === 0}><SelectTrigger><SelectValue placeholder="Détecter les imprimantes" /></SelectTrigger><SelectContent>{options.map(printer => <SelectItem key={printer} value={printer}>{printer}</SelectItem>)}</SelectContent></Select><Button type="button" size="sm" variant="outline" onClick={() => test(receiptPrinter, 'reçu')} disabled={!receiptPrinter}>Tester reçu</Button></div>
+            </div>
+            <div className="space-y-3 rounded-lg border p-4">
+                <div className="flex items-center justify-between gap-4">
+                    <Label htmlFor="cash-drawer" className="cursor-pointer">Tiroir-caisse branché sur l’imprimante reçu</Label>
+                    <Switch id="cash-drawer" checked={cashDrawer} onCheckedChange={setCashDrawer} disabled={!canEdit || loading} />
+                </div>
+                <p className="text-xs text-muted-foreground">Il s’ouvre tout seul à chaque paiement en espèces et à chaque sortie de caisse, si QZ Tray est ouvert.</p>
+                {cashDrawer && <Button type="button" size="sm" variant="outline" onClick={testDrawer} disabled={!receiptPrinter}>Ouvrir le tiroir</Button>}
             </div>
             {canEdit && <Button type="button" onClick={save} disabled={loading}>Enregistrer les imprimantes</Button>}
         </CardContent>

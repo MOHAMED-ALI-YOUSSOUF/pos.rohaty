@@ -51,7 +51,7 @@ export function OfflineBanner({ online }: { online: boolean }) {
                         <strong>{waiting} hors connexion à envoyer.</strong>{' '}
                         {sending ? 'Envoi en cours…' : error ? `${error} Un nouvel essai se fera tout seul.` : 'Détail dans « Commandes ».'}
                     </p>
-                    <Button size="sm" variant="outline" disabled={sending} onClick={sendNow}>Envoyer</Button>
+                    <Button size="touch" variant="outline" disabled={sending} onClick={sendNow}>Envoyer</Button>
                 </Line>
             )}
             {otherRestaurant && (

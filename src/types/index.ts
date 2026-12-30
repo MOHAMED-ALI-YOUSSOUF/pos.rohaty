@@ -1,11 +1,11 @@
 import type { OrderStatus, OrderType, PaymentMethod, PaymentStatus } from '@/lib/constants'
 
-export interface Restaurant { id?: string; name: string; currency: string; kitchen_printer_name?: string | null; receipt_printer_name?: string | null; enabled_payment_methods?: PaymentMethod[] | null }
+export interface Restaurant { id?: string; name: string; currency: string; kitchen_printer_name?: string | null; receipt_printer_name?: string | null; enabled_payment_methods?: PaymentMethod[] | null; cashier_discount_limit?: number; cash_drawer?: boolean }
 export interface RestaurantTable { id: string; name: string }
 export interface Category { id: string; name: string }
 export interface Product { id: string; name: string; description: string | null; price: number; image_url: string | null; category_id: string }
 export type UserRole = 'OWNER' | 'CASHIER' | 'WAITER'
-export interface PosProfile { id: string; fullName: string; restaurantId: string; restaurantName: string; currency: string; kitchenPrinterName: string | null; receiptPrinterName: string | null; enabledPaymentMethods: PaymentMethod[]; role: UserRole }
+export interface PosProfile { id: string; fullName: string; restaurantId: string; restaurantName: string; currency: string; kitchenPrinterName: string | null; receiptPrinterName: string | null; enabledPaymentMethods: PaymentMethod[]; cashierDiscountLimit: number; cashDrawer: boolean; role: UserRole }
 export interface CartItem { productId: string; productName: string; unitPrice: number; quantity: number; note?: string }
 /** Vente envoyée au serveur (`method` nul : commande pour la cuisine). Son identifiant ressert à chaque nouvel essai. */
 export interface Submission { orderId: string; method: PaymentMethod | null; received: number | null }

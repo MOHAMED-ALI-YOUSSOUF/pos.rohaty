@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { CartItem, Submission } from '@/types'
 import type { OrderType } from '@/lib/constants'
+import { cartAmounts } from '@/lib/discount'
+import type { Discount } from '@/lib/discount'
 
 type OrderState = {
   orderType: OrderType
@@ -8,6 +10,7 @@ type OrderState = {
   tableName: string | null
   items: CartItem[]
   note: string
+  discount: Discount | null
   /** Vente partie au serveur : tant qu'il n'a pas répondu, le panier reste figé. */
   submission: Submission | null
 
@@ -18,11 +21,14 @@ type OrderState = {
   removeItem: (productId: string) => void
   setItemNote: (productId: string, note: string) => void
   setNote: (note: string) => void
+  setDiscount: (discount: Discount | null) => void
   setSubmission: (submission: Submission | null) => void
   clearOrder: () => void
-  getSubtotal: () => number
   getTotal: () => number
 }
+
+/** Un panier vidé perd sa remise : elle ne doit pas passer au client suivant. */
+const withItems = (items: CartItem[]) => items.length > 0 ? { items } : { items, discount: null }
 
 export const useOrderStore = create<OrderState>((set, get) => ({
   orderType: 'DINE_IN',
@@ -30,6 +36,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   tableName: null,
   items: [],
   note: '',
+  discount: null,
   submission: null,
 
   setOrderType: (type) => set({ orderType: type, tableId: null, tableName: null }),
@@ -59,7 +66,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
   updateQuantity: (productId, quantity) => {
     if (quantity <= 0) {
-      set({ items: get().items.filter((i) => i.productId !== productId) })
+      set(withItems(get().items.filter((i) => i.productId !== productId)))
     } else {
       set({
         items: get().items.map((i) =>
@@ -70,7 +77,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   },
 
   removeItem: (productId) =>
-    set({ items: get().items.filter((i) => i.productId !== productId) }),
+    set(withItems(get().items.filter((i) => i.productId !== productId))),
 
   setItemNote: (productId, note) =>
     set({
@@ -81,6 +88,8 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
   setNote: (note) => set({ note }),
 
+  setDiscount: (discount) => set({ discount }),
+
   setSubmission: (submission) => set({ submission }),
 
   clearOrder: () =>
@@ -90,11 +99,9 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       tableName: null,
       items: [],
       note: '',
+      discount: null,
       submission: null,
     }),
 
-  getSubtotal: () =>
-    get().items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
-
-  getTotal: () => get().getSubtotal(),
+  getTotal: () => cartAmounts(get()).total,
 }))

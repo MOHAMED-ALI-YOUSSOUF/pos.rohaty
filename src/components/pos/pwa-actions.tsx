@@ -42,12 +42,12 @@ export function PwaActions({ canUpdate }: { canUpdate: boolean }) {
     return (
         <>
             {showUpdate && (
-                <Button size="sm" onClick={() => window.location.reload()} title="Une nouvelle version est prête">
+                <Button size="touch" onClick={() => window.location.reload()} title="Une nouvelle version est prête">
                     <RefreshCw className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Mettre à jour</span>
                 </Button>
             )}
             {installPrompt && !showUpdate && (
-                <Button variant="outline" size="sm" onClick={install} title="Installer Rohaty POS sur cet appareil">
+                <Button variant="outline" size="touch" onClick={install} title="Installer Rohaty POS sur cet appareil">
                     <Download className="h-4 w-4 sm:mr-1" /><span className="hidden sm:inline">Installer</span>
                 </Button>
             )}

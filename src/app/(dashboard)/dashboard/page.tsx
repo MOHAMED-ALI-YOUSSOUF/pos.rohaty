@@ -30,7 +30,7 @@ export default async function DashboardPage() {
 
     const { data: orders } = await supabase
         .from('orders')
-        .select('id, status, total, created_at, order_type')
+        .select('id, status, discount, total, created_at, order_type')
         .eq('restaurant_id', profile.restaurant_id)
         .gte('created_at', from.toISOString())
         .order('created_at', { ascending: false })

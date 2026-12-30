@@ -46,6 +46,7 @@ const REFUSALS: Record<string, string> = {
     TABLE_NOT_FOUND: 'Cette table n’existe plus. Choisissez-en une autre.',
     PAYMENT_METHOD_DISABLED: 'Ce mode de paiement n’est plus accepté.',
     INSUFFICIENT_AMOUNT: 'Montant reçu insuffisant.',
+    DISCOUNT_TOO_HIGH: 'Vente non enregistrée : la remise dépasse votre plafond',
     ORDER_ALREADY_PAID: 'Cette commande est déjà payée.',
     ORDER_CANCELLED: 'Cette commande a été annulée.',
     ORDER_NOT_FOUND: 'Commande introuvable.',

@@ -66,6 +66,7 @@ const RELATIONS = {
     restaurant_tables: (row, { restaurant_tables }) => restaurant_tables.find((t) => t.id === row.table_id) ?? null,
     order_items: (row, { order_items }) => order_items.filter((i) => i.order_id === row.id),
     payments: (row, { payments }) => payments.filter((p) => p.order_id === row.id),
+    profiles: (row, { profiles }) => profiles.find((p) => p.id === row.discount_by) ?? null,
   },
 }
 

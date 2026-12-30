@@ -30,6 +30,7 @@ import type { DashboardCashOut, DashboardPayment } from '@/types'
 type Order = {
     id: string
     status: string
+    discount: number
     total: number
     created_at: string
     order_type: string
@@ -179,6 +180,7 @@ export function DashboardStats({
     )
     const cancelled = filtered.filter((o) => o.status === ORDER_STATUS.CANCELLED)
     const sales = paid.reduce((s, o) => s + Number(o.total || 0), 0)
+    const discounts = paid.reduce((sum, order) => sum + Number(order.discount || 0), 0)
     const cashOutTotal = (cashOuts || []).reduce((sum, cashOut) => sum + cashOut.amount, 0)
     const netAfterCashOuts = sales - cashOutTotal
     const takeaway = filtered.filter((o) => o.order_type === 'TAKEAWAY').length
@@ -289,6 +291,7 @@ export function DashboardStats({
                         <p className="text-xs text-muted-foreground mt-1">
                             Commandes payées uniquement
                         </p>
+                        {discounts > 0 && <p className="text-xs text-muted-foreground">Remises déduites : {formatPrice(discounts, currency)}</p>}
                     </CardContent>
                 </Card>
 

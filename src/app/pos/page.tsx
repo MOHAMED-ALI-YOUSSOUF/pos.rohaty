@@ -16,7 +16,7 @@ export default async function PosPage() {
 
     const { data: profile } = await supabase
         .from('profiles')
-        .select('id, full_name, restaurant_id, role, is_active, restaurants(name, currency, kitchen_printer_name, receipt_printer_name, enabled_payment_methods)')
+        .select('id, full_name, restaurant_id, role, is_active, restaurants(name, currency, kitchen_printer_name, receipt_printer_name, enabled_payment_methods, cashier_discount_limit, cash_drawer)')
         .eq('user_id', user.id)
         .single()
 
@@ -64,6 +64,8 @@ export default async function PosPage() {
                 kitchenPrinterName: restaurant?.kitchen_printer_name || null,
                 receiptPrinterName: restaurant?.receipt_printer_name || null,
                 enabledPaymentMethods: normalizePaymentMethods(restaurant?.enabled_payment_methods),
+                cashierDiscountLimit: restaurant?.cashier_discount_limit ?? 0,
+                cashDrawer: restaurant?.cash_drawer ?? false,
                 role: profile.role,
             }}
         />

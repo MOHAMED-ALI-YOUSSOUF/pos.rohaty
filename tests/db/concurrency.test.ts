@@ -20,6 +20,7 @@ const FILES = {
   step2: '../../supabase/migrations/202612290003_close_direct_writes.sql',
   offline: '../../supabase/migrations/202612300001_offline_sales.sql',
   offlineMethods: '../../supabase/migrations/202612300002_offline_payment_methods.sql',
+  discounts: '../../supabase/migrations/202612300003_discounts_and_cash_drawer.sql',
 }
 
 const uuid = (kind: string, n = 0) => `00000000-0000-4000-8000-${kind}${String(n).padStart(12 - kind.length, '0')}`
@@ -83,21 +84,21 @@ const overlap = (first: string, second: string, end = 'commit') => Promise.all([
 ])
 
 type Method = 'CASH' | 'WAAFI' | null
-const sell = (id = ORDER, method: Method = 'CASH') => as(CASHIER, `select create_order('${id}', 'TAKEAWAY',
+const sell = (id = ORDER, method: Method = 'CASH', discount = 0) => as(CASHIER, `select create_order('${id}', 'TAKEAWAY',
   '[{"product_id":"${RICE}","quantity":1,"unit_price":2300},{"product_id":"${JUICE}","quantity":2,"unit_price":800}]',
-  p_method => ${method ? `'${method}'` : 'null'}, p_received => 5000)`)
-const pay = (payment: string, user = A.user, order = ORDER, method: Method = 'CASH') => as(user, `select pay_order('${payment}', '${order}', '${method}', 5000)`)
+  p_method => ${method ? `'${method}'` : 'null'}, p_received => 5000, p_discount => ${discount})`)
+const pay = (payment: string, user = A.user, order = ORDER, method: Method = 'CASH', discount = 0) => as(user, `select pay_order('${payment}', '${order}', '${method}', 5000, p_discount => ${discount})`)
 const cancel = (user = A.user, order = ORDER) => as(user, `select cancel_order('${order}')`)
 /** Vente faite hors connexion puis envoyée ; sans `content`, encaissement d'une commande existante. */
-const sync = (operation: string, { method = 'CASH' as Method, content = true, user = CASHIER, order = ORDER } = {}) => as(user, `select sync_sale(
+const sync = (operation: string, { method = 'CASH' as Method, content = true, user = CASHIER, order = ORDER, discount = 0 } = {}) => as(user, `select sync_sale(
   '${operation}', '${A.restaurant}', '${A.profile}', '${order}', 60,
   ${content ? `'{"order_type":"TAKEAWAY","table_id":null,"note":null,"items":[{"product_id":"${RICE}","name":"Riz","quantity":1,"unit_price":2300},{"product_id":"${JUICE}","name":"Jus","quantity":2,"unit_price":800}]}'` : 'null'},
-  ${method && 5000}, 'C1-001', p_method => ${method ? `'${method}'` : 'null'})`)
+  ${method && 5000}, 'C1-001', p_method => ${method ? `'${method}'` : 'null'}, p_discount => ${discount})`)
 const receipt = ({ rows }: Result) => JSON.parse(rows[0])
 
-const PAID_ONCE = [{ status: 'PAID', total: 3900, items: 2, items_total: 3900, payments: 1, paid: 3900 }]
+const PAID_ONCE = [{ status: 'PAID', discount: 0, total: 3900, items: 2, items_total: 3900, payments: 1, paid: 3900 }]
 const summary = () => query(`
-  select o.status, o.total, i.items, i.items_total, p.payments, p.paid from orders o,
+  select o.status, o.discount, o.total, i.items, i.items_total, p.payments, p.paid from orders o,
     lateral (select count(*) as items, sum(total) as items_total from order_items where order_id = o.id) i,
     lateral (select count(*) as payments, coalesce(sum(amount), 0) as paid from payments where order_id = o.id) p`)
 
@@ -151,6 +152,8 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
     await apply('transition', FILES.step1)
     await apply('transition', FILES.offline)
     await apply('transition', FILES.offlineMethods)
+    await apply('transition', FILES.discounts)
+    await run('transition', 'update restaurants set cashier_discount_limit = 10')
     await run('postgres', 'create database final template transition')
     await apply('final', FILES.step2)
   }, 300_000)
@@ -187,6 +190,13 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
       const [first, second] = await overlap(pay(PAYMENT), pay(PAYMENT))
       expect(receipt(second)).toEqual(receipt(first))
       expect(await summary()).toEqual(PAID_ONCE)
+    })
+
+    it('encaissée par deux caisses avec des remises différentes : celle qui a encaissé est gardée', async () => {
+      const [first, second] = await overlap(pay(PAYMENT, CASHIER, ORDER, 'CASH', 300), pay(OTHER_PAYMENT, A.user, ORDER, 'CASH', 1000))
+      expect(receipt(first)).toMatchObject({ status: 'PAID', total: 3600 })
+      expect(second).toEqual({ rows: [], errors: ['ORDER_ALREADY_PAID'] })
+      expect(await summary()).toMatchObject([{ discount: 300, total: 3600, payments: 1, paid: 3600 }])
     })
 
     it('encaissée ici pendant qu’on l’annule là : elle reste payée', async () => {
@@ -324,9 +334,10 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
       const id = uuid('e', order)
       const payment = uuid('b', order * 10 + pick(3))
       const method = (['CASH', 'WAAFI'] as const)[pick(2)]
+      const discount = pick(2) * 300
       return [
-        sell(id, method), sell(id, null), sell(id, null), pay(payment, CASHIER, id, method), pay(payment, CASHIER, id, method), cancel(CASHIER, id),
-        sync(id, { order: id, method }), sync(id, { order: id, method: null }), sync(payment, { order: id, method, content: false }), sync(payment, { order: id, method }),
+        sell(id, method, discount), sell(id, null, discount), sell(id, null), pay(payment, CASHIER, id, method, discount), pay(payment, CASHIER, id, method), cancel(CASHIER, id),
+        sync(id, { order: id, method, discount }), sync(id, { order: id, method: null, discount }), sync(payment, { order: id, method, discount, content: false }), sync(payment, { order: id, method, discount }),
       ][pick(10)]
     }
     const results = await Promise.all(Array.from({ length: 12 }, () =>
@@ -337,17 +348,18 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
     expect(['ORDER_ALREADY_PAID', 'ORDER_CANCELLED', 'ORDER_NOT_FOUND', 'OPERATION_MISMATCH']).toEqual(expect.arrayContaining([...refusals]))
     expect(results.reduce((sum, { rows, errors }) => sum + rows.length + errors.length, 0)).toBe(12 * 250)
 
-    const orders: { status: string; total: number; items: number; items_total: number; payments: number; paid: number }[] = await summary()
+    const orders: { status: string; discount: number; total: number; items: number; items_total: number; payments: number; paid: number }[] = await summary()
     expect(orders).toHaveLength(40)
     for (const order of orders) {
       const paid = order.status === 'PAID'
-      expect(order).toMatchObject({ total: 3900, items: 2, items_total: 3900, payments: paid ? 1 : 0, paid: paid ? 3900 : 0 })
+      expect(order).toMatchObject({ total: 3900 - order.discount, items: 2, items_total: 3900, payments: paid ? 1 : 0, paid: paid ? order.total : 0 })
     }
     expect(new Set(orders.map(({ status }) => status))).toContain('PAID')
+    expect(new Set(orders.map(({ discount }) => discount))).toEqual(new Set([0, 300]))
     // Argent reçu hors connexion : compté dans un paiement du même moyen, ou signalé au gérant. Jamais oublié.
     expect(await query(`select s.id, s.method from sync_operations s join orders o on o.id = s.order_id
       where s.method is not null and not s.needs_review and not exists (
-        select 1 from payments p where p.order_id = o.id and p.method = s.method and (p.id = s.id or p.created_at = o.created_at)
+        select 1 from payments p where p.order_id = o.id and p.method = s.method and p.amount = 3900 - s.discount and (p.id = s.id or p.created_at = o.created_at)
       )`)).toEqual([])
     expect(await query('select count(*) from sync_operations where needs_review')).not.toEqual([{ count: 0 }])
     expect(await query('select count(*) - count(distinct order_number) as duplicates from orders')).toEqual([{ duplicates: 0 }])
