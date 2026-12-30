@@ -1,6 +1,6 @@
 import { openDB } from 'idb'
 import type { DBSchema, IDBPDatabase } from 'idb'
-import type { OrderType } from '@/lib/constants'
+import type { OrderType, PaymentMethod } from '@/lib/constants'
 import { orderLabel } from '@/lib/order-label'
 import type { CartItem, PosOrder, PosProps, Submission } from '@/types'
 
@@ -43,11 +43,17 @@ export interface OfflineSale {
     soldAt: number
     /** `null` : l'opération encaisse une commande déjà créée. */
     order: Pick<SavedCart, 'orderType' | 'tableId' | 'note' | 'items'> | null
-    /** Espèces reçues ; `null` : commande à payer. Aucun autre paiement n'est possible sans serveur. */
+    /** Constaté par le vendeur, comme en ligne ; `null` : commande à payer. */
+    method: PaymentMethod | null
+    /** Montant reçu : le total, ou plus en espèces ; `null` : commande à payer. */
     received: number | null
+    /** La commande telle que vendue : de quoi imprimer son ticket sans serveur. */
+    ticket: PosOrder
     attempts: number
     lastError: string | null
 }
+
+export type OfflinePayment = { method: PaymentMethod; received: number }
 
 /** Vente refusée avant d'être enregistrée ; le message est pour le vendeur. */
 export class OfflineSaleError extends Error {}
@@ -65,7 +71,7 @@ interface PosDatabase extends DBSchema {
     terminals: { key: string; value: Terminal }
     /** Ventes à envoyer, dans l'ordre. Elles survivent à la déconnexion. */
     sales: { key: number; value: OfflineSale; indexes: { id: string } }
-    /** Commandes de cette caisse à encaisser : les seules payables en espèces hors connexion. */
+    /** Commandes de cette caisse à encaisser : les seules payables hors connexion. */
     openOrders: { key: string; value: PosOrder }
 }
 
@@ -191,8 +197,8 @@ async function commit<T>(transaction: { done: Promise<void>; abort: () => void }
  * Garde une nouvelle commande et vide le panier dont elle vient : les deux, ou rien.
  * Rappelée pour la même commande, elle rend la première sans en créer une autre.
  */
-export async function addOfflineOrder({ orderId, restaurantId, sellerId, cart, received }: {
-    orderId: string; restaurantId: string; sellerId: string; cart: SavedCart; received: number | null
+export async function addOfflineOrder({ orderId, restaurantId, sellerId, cart, payment }: {
+    orderId: string; restaurantId: string; sellerId: string; cart: SavedCart; payment: OfflinePayment | null
 }) {
     const transaction = (await openDatabase()).transaction(['sales', 'openOrders', 'terminals', 'carts'], 'readwrite', MONEY)
     const [sales, terminals, carts] = [transaction.objectStore('sales'), transaction.objectStore('terminals'), transaction.objectStore('carts')]
@@ -209,17 +215,17 @@ export async function addOfflineOrder({ orderId, restaurantId, sellerId, cart, r
         const label = `C${terminal.number}-${String(lastOffline).padStart(3, '0')}`
         const { orderType, tableId, tableName, note, items } = cart
         const soldAt = Date.now()
+        const ticket = toOpenOrder(cart, {
+            id: orderId, restaurant_id: restaurantId, terminal_id: terminal.id, order_number: null, offline_number: label, created_at: new Date(soldAt).toISOString(),
+        })
         await terminals.put({ ...terminal, lastOffline }, restaurantId)
         await sales.add({
             id: orderId, orderId, restaurantId, sellerId, terminalId: terminal.id, label,
             tableLabel: orderType === 'TAKEAWAY' ? 'À emporter' : tableName || 'Table',
-            total: cartTotal(cart), soldAt, order: { orderType, tableId, note, items }, received, attempts: 0, lastError: null,
+            total: ticket.total, soldAt, order: { orderType, tableId, note, items },
+            method: payment?.method ?? null, received: payment?.received ?? null, ticket, attempts: 0, lastError: null,
         } as NewSale as OfflineSale)
-        if (received === null) {
-            await transaction.objectStore('openOrders').put(toOpenOrder(cart, {
-                id: orderId, restaurant_id: restaurantId, terminal_id: terminal.id, order_number: null, offline_number: label, created_at: new Date(soldAt).toISOString(),
-            }))
-        }
+        if (!payment) await transaction.objectStore('openOrders').put(ticket)
         // Un second onglet partage la même fiche : ne vider que le panier qui vient d'être vendu.
         if ((await carts.get(sellerId))?.submission?.orderId === orderId) await carts.delete(sellerId)
         return label
@@ -249,10 +255,10 @@ export async function addOpenOrder(cart: SavedCart, order: Parameters<typeof toO
     await (await openDatabase()).put('openOrders', toOpenOrder(cart, order))
 }
 
-/** Garde l'encaissement en espèces d'une commande de cette caisse, qui n'est alors plus à encaisser. */
-export async function addOfflinePayment({ paymentId, orderId, sellerId, received }: {
-    paymentId: string; orderId: string; sellerId: string; received: number
-}) {
+/** Garde l'encaissement d'une commande de cette caisse, qui n'est alors plus à encaisser. */
+export async function addOfflinePayment({ paymentId, orderId, sellerId, method, received }: {
+    paymentId: string; orderId: string; sellerId: string
+} & OfflinePayment) {
     const transaction = (await openDatabase()).transaction(['sales', 'openOrders'], 'readwrite', MONEY)
     const openOrders = transaction.objectStore('openOrders')
 
@@ -262,7 +268,7 @@ export async function addOfflinePayment({ paymentId, orderId, sellerId, received
         await transaction.objectStore('sales').add({
             id: paymentId, orderId, restaurantId: order.restaurant_id, sellerId, terminalId: order.terminal_id,
             label: orderLabel(order), tableLabel: order.order_type === 'TAKEAWAY' ? 'À emporter' : order.restaurant_tables?.name || 'Table',
-            total: Number(order.total), soldAt: Date.now(), order: null, received, attempts: 0, lastError: null,
+            total: Number(order.total), soldAt: Date.now(), order: null, method, received, ticket: order, attempts: 0, lastError: null,
         } as NewSale as OfflineSale)
         await openOrders.delete(orderId)
     })
@@ -271,6 +277,17 @@ export async function addOfflinePayment({ paymentId, orderId, sellerId, received
 /** Toutes les ventes à envoyer, de tous les restaurants passés sur cet appareil, dans l'ordre. */
 export async function readSales() {
     return (await openDatabase()).getAll('sales')
+}
+
+/** Commande gardée ici, et son encaissement s'il a eu lieu. `null` si elle n'est plus sur cet appareil. */
+export async function readTicket(restaurantId: string, orderId: string) {
+    const db = await openDatabase()
+    const sales = (await db.getAll('sales')).filter((sale) => sale.orderId === orderId)
+    const order = sales[0]?.ticket ?? await db.get('openOrders', orderId)
+    if (order?.restaurant_id !== restaurantId) return null
+    const paid = sales.find(({ received }) => received !== null)
+    const payment = paid && { method: paid.method!, amount: paid.total, received_amount: paid.received, change_amount: paid.received! - paid.total }
+    return { ...order, payment: payment ?? null }
 }
 
 /** À n'appeler qu'après la confirmation du serveur. */

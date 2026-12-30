@@ -1,5 +1,8 @@
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { PAYMENT_METHOD, PAYMENT_METHOD_LABEL } from '@/lib/constants'
 import { formatPrice } from '@/lib/formatters'
+import { openTicket } from '@/lib/printing/ticket'
 import { useOfflineSalesStore } from '@/stores/offline-sales-store'
 
 /** Ventes gardées sur cet appareil, tant que le serveur ne les a pas confirmées. */
@@ -24,7 +27,12 @@ export function WaitingSales({ currency, canCash }: { currency: string; canCash:
                                     {formatPrice(sale.total, currency)}
                                 </p>
                             </div>
-                            <Badge variant="outline">{sale.received === null ? 'Cuisine' : 'Espèces'}</Badge>
+                            <div className="flex shrink-0 items-center gap-2">
+                                <Badge variant="outline">{sale.received === null ? 'Cuisine' : PAYMENT_METHOD_LABEL[sale.method ?? PAYMENT_METHOD.CASH]}</Badge>
+                                <Button size="sm" variant="outline" onClick={() => openTicket({ kind: sale.received === null ? 'kitchen' : 'receipt', orderId: sale.orderId, kept: true })}>
+                                    Ticket
+                                </Button>
+                            </div>
                         </div>
                         {!canCash && sale.received !== null ? (
                             <p className="mt-1 text-xs">Un caissier ou le gérant doit se connecter pour l’envoyer.</p>

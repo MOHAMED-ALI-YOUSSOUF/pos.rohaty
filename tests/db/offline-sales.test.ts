@@ -9,7 +9,7 @@ type Item = { product_id: string; name: string; quantity: number; unit_price: nu
 type Order = { order_type: string; table_id: string | null; note: string | null; items: Item[] }
 type Operation = {
   id?: string; restaurant?: string; seller?: string; order?: string; age?: number | null
-  content?: Order | null; received?: number | null; number?: string | null; terminal?: string | null
+  content?: Order | null; received?: number | null; method?: string | null; number?: string | null; terminal?: string | null
 }
 
 const uuid = (suffix: string) => `00000000-0000-4000-8000-0000000000${suffix}`
@@ -45,11 +45,11 @@ afterEach(() => db.close())
 
 /** Par défaut : un riz payé 3 000 en espèces il y a une heure, envoyé par le gérant. */
 const send = async (user: string | null, operation: Operation = {}) => {
-  const { id = ORDER, restaurant = A.restaurant, seller = CASHIER_PROFILE, order = ORDER, age = 3600, content: body = content(), received = 3000, number = 'C1-001', terminal = TERMINAL } = operation
+  const { id = ORDER, restaurant = A.restaurant, seller = CASHIER_PROFILE, order = ORDER, age = 3600, content: body = content(), received = 3000, method = received === null ? null : 'CASH', number = 'C1-001', terminal = TERMINAL } = operation
   const [row] = await asUser<{ sale: Receipt }>(db, user, `select sync_sale(
       p_operation_id => $1, p_restaurant_id => $2, p_seller_id => $3, p_order_id => $4, p_age_seconds => $5,
-      p_order => $6, p_received => $7, p_offline_number => $8, p_terminal_id => $9
-    ) as sale`, [id, restaurant, seller, order, age, body, received, number, terminal])
+      p_order => $6, p_received => $7, p_offline_number => $8, p_terminal_id => $9, p_method => $10
+    ) as sale`, [id, restaurant, seller, order, age, body, received, number, terminal, method])
   return row.sale
 }
 const sendToKitchen = (user: string, over: Operation = {}) => send(user, { received: null, ...over })
@@ -87,7 +87,7 @@ describe.each(['transition', 'final'] as const)('vente hors connexion reçue (%s
     }])
     expect(await all('sync_operations')).toMatchObject([{
       id: ORDER, restaurant_id: A.restaurant, order_id: ORDER, terminal_id: TERMINAL, seller_id: CASHIER_PROFILE, synced_by: A.profile,
-      offline_number: 'C1-001', received_amount: '10000', issues: [], needs_review: false,
+      offline_number: 'C1-001', method: 'CASH', received_amount: '10000', issues: [], needs_review: false,
     }])
     for (const table of ['orders', 'payments']) expect(await minutesAgo(table, 'created_at')).toEqual([60])
     expect(await minutesAgo('sync_operations', 'sold_at')).toEqual([60])
@@ -121,6 +121,52 @@ describe('commande en cuisine puis encaissée hors connexion', () => {
   })
 })
 
+describe('paiement électronique constaté par le vendeur', () => {
+  it.each(['DMONEY', 'WAAFI', 'CAC_PAY', 'SABA_PAY', 'DAHABPLUS', 'EXIM_PAY', 'CARD', 'OTHER'])('%s : payé en totalité, sans rendu, une seule fois', async (method) => {
+    const first = await send(CASHIER, { method, received: 2300 })
+    expect(first).toMatchObject({ status: 'PAID', issues: [] })
+    expect(await send(CASHIER, { method, received: 2300, age: 7200 })).toEqual(first)
+    expect(await count()).toEqual(ONE_SALE)
+    expect(await all('payments')).toMatchObject([{ method, amount: '2300', received_amount: '2300', change_amount: '0' }])
+    expect(await all('sync_operations')).toMatchObject([{ method, received_amount: '2300', needs_review: false }])
+  })
+
+  it('le montant vient de la commande, jamais de la caisse', async () => {
+    await sendToKitchen(WAITER)
+    for (const received of [null, 5, 999_999]) await sendPayment(CASHIER, { method: 'WAAFI', received })
+    expect(await all('payments')).toMatchObject([{ id: PAYMENT, method: 'WAAFI', amount: '2300', received_amount: '2300', change_amount: '0' }])
+  })
+
+  it('commande payée ailleurs, même par le même moyen : signalé, rien n’est écrasé', async () => {
+    await sendToKitchen(CASHIER)
+    await asUser(db, A.user, `select pay_order($1, $2, 'WAAFI')`, [OTHER_PAYMENT, ORDER])
+    expect(codes(await sendPayment(CASHIER, { method: 'WAAFI', received: 2300 }))).toEqual(['ORDER_ALREADY_PAID'])
+    expect(await all('payments')).toMatchObject([{ id: OTHER_PAYMENT, method: 'WAAFI' }])
+    expect((await all('sync_operations')).filter(({ needs_review }) => needs_review)).toMatchObject([{ id: PAYMENT, method: 'WAAFI', received_amount: '2300' }])
+  })
+
+  it('le même envoi ne change jamais de moyen de paiement', async () => {
+    await send(CASHIER, { method: 'WAAFI', received: 2300 })
+    await expect(send(CASHIER, { method: 'DMONEY', received: 2300 })).rejects.toThrow('OPERATION_MISMATCH')
+    await expect(send(CASHIER, { method: 'CASH', received: 2300 })).rejects.toThrow('OPERATION_MISMATCH')
+    expect(await all('payments')).toMatchObject([{ method: 'WAAFI' }])
+  })
+
+  it('un serveur ne peut pas plus l’envoyer que des espèces', async () => {
+    await expect(send(WAITER, { method: 'WAAFI', received: null })).rejects.toThrow('NOT_ALLOWED')
+    expect(await count()).toEqual(NOTHING)
+  })
+})
+
+it('une caisse pas encore mise à jour envoie ses espèces sans dire le mode', async () => {
+  const [{ sale }] = await asUser<{ sale: Receipt }>(db, CASHIER, `select sync_sale(
+    p_operation_id => $1, p_restaurant_id => $2, p_seller_id => $3, p_order_id => $1, p_age_seconds => 60, p_order => $4,
+    p_received => 3000, p_offline_number => 'C1-001', p_terminal_id => $5) as sale`, [ORDER, A.restaurant, CASHIER_PROFILE, content(), TERMINAL])
+  expect(sale).toMatchObject({ status: 'PAID', issues: [] })
+  expect(await send(CASHIER)).toEqual(sale)
+  expect(await all('payments')).toMatchObject([{ method: 'CASH', received_amount: '3000', change_amount: '700' }])
+})
+
 describe('envoi déjà commencé avant la coupure', () => {
   const sellOnline = (method: string | null, received: number | null = null) => asUser<{ sale: Receipt }>(db, CASHIER, `select create_order(
     p_order_id => $1, p_order_type => 'TAKEAWAY', p_items => $2, p_method => $3, p_received => $4) as sale`, [ORDER, [rice()], method, received])
@@ -131,10 +177,10 @@ describe('envoi déjà commencé avant la coupure', () => {
     expect(await count()).toEqual(ONE_SALE)
   })
 
-  it('le paiement électronique était passé : la commande revient payée', async () => {
-    await sellOnline('WAAFI')
-    expect(await sendToKitchen(CASHIER)).toMatchObject({ status: 'PAID', issues: [] })
-    expect(await all('payments')).toMatchObject([{ method: 'WAAFI' }])
+  it('la vente payée par Waafi était passée : elle est confirmée, sans second paiement', async () => {
+    const [{ sale }] = await sellOnline('WAAFI')
+    expect(await send(CASHIER, { method: 'WAAFI', received: 2300 })).toMatchObject({ order_number: sale.order_number, status: 'PAID', issues: [] })
+    expect(await count()).toEqual(ONE_SALE)
   })
 
   it('le paiement électronique était passé et des espèces ont aussi été prises : signalé', async () => {
@@ -285,6 +331,7 @@ describe('isolation et rôles', () => {
 
   it.each<[string, Operation, string]>([
     ['un montant insuffisant', { received: 2000 }, 'INSUFFICIENT_AMOUNT'],
+    ['des espèces sans montant', { method: 'CASH', received: null }, 'INSUFFICIENT_AMOUNT'],
     ['un panier vide', { content: content({ items: [] }) }, 'INVALID_ORDER'],
     ['des articles absents', { content: { order_type: 'TAKEAWAY' } as Order }, 'INVALID_ORDER'],
     ['une quantité négative', { content: content({ items: [rice(3), juice(-1)] }) }, 'INVALID_ORDER'],

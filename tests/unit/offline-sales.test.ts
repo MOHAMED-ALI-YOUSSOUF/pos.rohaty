@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { retryDelay } from '@/lib/offline/sync'
-import { orderLabel } from '@/lib/order-label'
+import { orderLabel, ticketNumber } from '@/lib/order-label'
 import { isAccountRefusal, isUncertain, saleErrorMessage } from '@/lib/services/sale-rpc'
-import { describeIssue, isCashConflict } from '@/lib/sync-issues'
+import { describeIssue, isPaymentConflict } from '@/lib/sync-issues'
 import type { SyncIssue } from '@/lib/sync-issues'
 
-const migration = readFileSync(new URL('../../supabase/migrations/202612300001_offline_sales.sql', import.meta.url), 'utf8')
+const migration = readFileSync(new URL('../../supabase/migrations/202612300002_offline_payment_methods.sql', import.meta.url), 'utf8')
 
 describe('envoi des ventes hors connexion', () => {
   it('réessaie de plus en plus lentement, sans jamais dépasser 6 minutes', () => {
@@ -38,6 +38,12 @@ describe('numéro de commande', () => {
     expect(orderLabel({ order_number: 58, offline_number: 'C1-007' })).toBe('#58')
     expect(orderLabel({ order_number: 58 })).toBe('#58')
   })
+
+  it('les deux sur un ticket réimprimé après l’envoi', () => {
+    expect(ticketNumber({ order_number: null, offline_number: 'C1-007' })).toBe('C1-007')
+    expect(ticketNumber({ order_number: 58, offline_number: 'C1-007' })).toBe('#58 (C1-007)')
+    expect(ticketNumber({ order_number: 58 })).toBe('#58')
+  })
 })
 
 describe('ventes à vérifier', () => {
@@ -45,11 +51,12 @@ describe('ventes à vérifier', () => {
 
   it('chaque signalement du serveur a une explication pour le gérant', () => {
     expect(codes).toHaveLength(6)
-    for (const code of codes) expect(describeIssue({ code, detail: 'Riz' } as SyncIssue, '3 000 FDJ'), code).toBeTruthy()
+    for (const code of codes) expect(describeIssue({ code, detail: 'Riz' } as SyncIssue, '3 000 FDJ', 'CASH'), code).toBeTruthy()
   })
 
-  it('seules les espèces reçues en trop sont annoncées comme non comptées', () => {
-    expect(codes.filter((code) => isCashConflict({ code, detail: null } as SyncIssue)).sort()).toEqual(['ORDER_ALREADY_PAID', 'ORDER_CANCELLED'])
-    expect(describeIssue({ code: 'ORDER_ALREADY_PAID', detail: null }, '3 000 FDJ')).toMatch(/^3 000 FDJ reçus en espèces.*pas comptée/)
+  it('seul un paiement reçu en trop est annoncé comme non compté, avec son moyen', () => {
+    expect(codes.filter((code) => isPaymentConflict({ code, detail: null } as SyncIssue)).sort()).toEqual(['ORDER_ALREADY_PAID', 'ORDER_CANCELLED'])
+    expect(describeIssue({ code: 'ORDER_ALREADY_PAID', detail: null }, '3 000 FDJ', 'CASH')).toMatch(/^3 000 FDJ reçus en espèces.*pas comptée/)
+    expect(describeIssue({ code: 'ORDER_CANCELLED', detail: null }, '3 000 FDJ', 'WAAFI')).toMatch(/^3 000 FDJ reçus \(Waafi\) alors que la commande était annulée/)
   })
 })

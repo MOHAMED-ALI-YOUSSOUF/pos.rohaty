@@ -1,5 +1,6 @@
 'use client'
 
+import qz from 'qz-tray'
 import { PAYMENT_METHOD_LABEL } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
 
@@ -7,38 +8,25 @@ export interface ThermalItem { name: string; quantity: number; unitPrice?: numbe
 export interface KitchenTicketData { restaurantName: string; orderLabel: string; tableLabel: string; createdAt?: string; note?: string | null; items: ThermalItem[] }
 export interface ReceiptTicketData extends KitchenTicketData { currency: string; subtotal: number; discount: number; total: number; paymentMethod: PaymentMethod; receivedAmount: number; changeAmount: number }
 
-let connectionPromise: Promise<typeof import('qz-tray')> | null = null
+let connectionPromise: Promise<void> | null = null
 
-async function loadQz() {
-    if (typeof window === 'undefined') throw new Error('QZ Tray est disponible uniquement dans le navigateur')
-    return (await import('qz-tray')).default
-}
-
-/**
- * Charge la bibliothèque d'impression à l'avance : sans Internet, il serait trop tard. À la première
- * ouverture, attend le Service Worker : lui seul la garde sur l'appareil.
- */
-export function preloadQz() {
-    const load = () => { loadQz().catch((error) => console.error('Impression non préparée', error)) }
-    const { serviceWorker } = navigator
-    if (!serviceWorker || serviceWorker.controller) load()
-    else serviceWorker.addEventListener('controllerchange', load, { once: true })
-}
+/** Chrome et Edge demandent, pour chaque adresse, le droit de joindre un programme de l'appareil. Refusé, rien ne le montre. */
+const isBlockedByBrowser = () => navigator.permissions?.query({ name: 'local-network-access' as PermissionName })
+    .then(({ state }) => state === 'denied', () => false)
 
 export async function connectQz() {
-    const qz = await loadQz()
-    if (qz.websocket.isActive()) return qz
-    if (!connectionPromise) {
-        connectionPromise = qz.websocket.connect({ retries: 1, delay: 1 }).then(() => qz).catch((error: unknown) => {
-            connectionPromise = null
-            throw new Error(error instanceof Error ? `QZ Tray non disponible : ${error.message}` : 'QZ Tray non disponible')
-        })
-    }
+    if (qz.websocket.isActive()) return
+    // Un seul passage : un second ferait attendre le ticket de secours, que le navigateur bloquerait alors.
+    connectionPromise ??= qz.websocket.connect({ retries: 0 }).catch(async (error: unknown) => {
+        connectionPromise = null
+        if (await isBlockedByBrowser()) throw new Error('Le navigateur interdit à ce site de joindre QZ Tray. Dans les paramètres du site, à gauche de l’adresse, autorisez l’accès aux applications de cet appareil.')
+        throw new Error(error instanceof Error ? `QZ Tray non disponible : ${error.message}` : 'QZ Tray non disponible')
+    })
     return connectionPromise
 }
 
 export async function getPrinters() {
-    const qz = await connectQz()
+    await connectQz()
     const printers = await qz.printers.find()
     return Array.isArray(printers) ? printers : [printers]
 }
@@ -58,7 +46,7 @@ export async function printTest(printerName: string) {
 }
 
 async function printRaw(printerName: string, content: string) {
-    const qz = await connectQz()
+    await connectQz()
     const printer = await qz.printers.find(printerName)
     if (Array.isArray(printer) ? !printer.includes(printerName) : printer !== printerName) throw new Error(`Imprimante introuvable : ${printerName}`)
     const config = qz.configs.create(printerName, { encoding: 'UTF-8' })

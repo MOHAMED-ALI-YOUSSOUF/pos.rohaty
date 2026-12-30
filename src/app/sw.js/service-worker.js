@@ -43,19 +43,9 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).catch(() => caches.match(OFFLINE_PAGE)))
   } else if (url.pathname.startsWith('/_next/static/')) {
-    event.respondWith(caches.match(request).then((cached) => cached ?? fetchAndKeep(event)))
+    event.respondWith(caches.match(request).then((cached) => cached ?? fetch(request)))
   }
 })
-
-/** Fichiers chargés à la demande, absents de la page hors ligne : l'impression, par exemple. */
-async function fetchAndKeep(event) {
-  const response = await fetch(event.request)
-  if (response.ok) {
-    const copy = response.clone()
-    event.waitUntil(caches.open(CACHE).then((cache) => cache.put(event.request, copy)).catch(() => {}))
-  }
-  return response
-}
 
 /**
  * Une nouvelle version attend toujours. Si la page qui l'interroge vient déjà de

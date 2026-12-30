@@ -5,26 +5,10 @@ import { Button } from '@/components/ui/button'
 import { Printer, ArrowLeft } from 'lucide-react'
 import Link from 'next/link'
 import { toast } from 'sonner'
+import { ticketNumber } from '@/lib/order-label'
+import type { PosOrder } from '@/types'
 
-type OrderItem = {
-    product_name: string
-    quantity: number
-    note: string | null
-}
-
-type Order = {
-    id: string
-    order_number: number
-    offline_number?: string | null
-    order_type: string
-    note: string | null
-    created_at: string
-    restaurant_tables: { name: string } | null
-    restaurants: { name: string } | null
-    order_items: OrderItem[]
-}
-
-export function KitchenTicket({ order }: { order: Order }) {
+export function KitchenTicket({ order }: { order: PosOrder & { restaurants: { name: string } | null } }) {
     const [printing, setPrinting] = useState(false)
 
     const restaurantName = order.restaurants?.name || 'RESTAURANT'
@@ -95,7 +79,7 @@ export function KitchenTicket({ order }: { order: Order }) {
                 {/* Infos commande */}
                 <div className="px-3 py-3 space-y-1">
                     <div className="flex justify-between items-baseline">
-                        <span className="text-xl font-black">#{order.order_number}{order.offline_number && ` (${order.offline_number})`}</span>
+                        <span className="text-xl font-black">{ticketNumber(order)}</span>
                         <span className="text-sm font-bold">{timeStr}</span>
                     </div>
                     <p className="text-base font-black uppercase tracking-wide">

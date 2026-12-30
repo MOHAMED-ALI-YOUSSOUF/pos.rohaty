@@ -24,6 +24,11 @@ function Line({ icon: Icon, children }: { icon: LucideIcon; children: React.Reac
     )
 }
 
+/** Le vendeur est seul à constater un paiement électronique : la caisse ne le vérifie pas. */
+export function OfflinePaymentHint() {
+    return <p role="alert" className="text-sm text-amber-800">Hors connexion : assurez-vous que le client a bien reçu la confirmation de son paiement.</p>
+}
+
 /** Dit ce qui reste possible sans serveur, et ce qui attend encore d'y être enregistré. */
 export function OfflineBanner({ online }: { online: boolean }) {
     const { sales, otherRestaurant, sending } = useOfflineSalesStore()
@@ -35,7 +40,7 @@ export function OfflineBanner({ online }: { online: boolean }) {
             {!online && (
                 <Line icon={WifiOff}>
                     <p>
-                        <strong>Hors connexion.</strong> Cuisine et espèces restent possibles.{' '}
+                        <strong>Hors connexion.</strong> Vous pouvez continuer à vendre.{' '}
                         {sales.length > 0 ? `${waiting} à envoyer au retour d’Internet.` : 'Les ventes seront gardées ici, puis envoyées au retour d’Internet.'}
                     </p>
                 </Line>

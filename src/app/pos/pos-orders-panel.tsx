@@ -20,6 +20,7 @@ import { ArrowLeft, CreditCard, Printer } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { formatPrice } from '@/lib/formatters'
+import { OfflinePaymentHint } from '@/components/pos/connection-status'
 import { WaitingSales } from '@/components/pos/waiting-sales'
 import { ORDER_STATUS, ORDER_TYPE, PAYMENT_METHOD, PAYMENT_METHODS } from '@/lib/constants'
 import type { PaymentMethod } from '@/lib/constants'
@@ -32,6 +33,8 @@ import { cancelOrder } from '@/lib/services/orders'
 import { payOrder } from '@/lib/services/payments'
 import { isUncertain, saleErrorMessage } from '@/lib/services/sale-rpc'
 import { printReceipt } from '@/lib/printing/qz'
+import { openTicket } from '@/lib/printing/ticket'
+import type { TicketRef } from '@/lib/printing/ticket'
 import { useConnectionStore } from '@/stores/connection-store'
 import { useCustomerDisplayStore } from '@/stores/customer-display-store'
 import { useOfflineSalesStore } from '@/stores/offline-sales-store'
@@ -92,12 +95,11 @@ export function PosOrdersPanel({
     sellerId: string
     terminalId: string | null
     online: boolean
-    onPrint: (kind: 'receipt' | 'kitchen', orderId: string, label: string, print: () => Promise<void>) => Promise<void>
+    onPrint: (ticket: TicketRef, label: string, print: () => Promise<void>) => Promise<void>
     onBackToCart: () => void
 }) {
     const paymentMethods = PAYMENT_METHODS.filter(({ id }) => enabledPaymentMethods.includes(id))
     const defaultPaymentMethod = paymentMethods[0]?.id ?? PAYMENT_METHOD.CASH
-    const acceptsCash = enabledPaymentMethods.includes(PAYMENT_METHOD.CASH)
     const [orders, setOrders] = useState<PosOrder[]>([])
     const [loading, setLoading] = useState(true)
     /** Faux tant qu'aucune liste n'est arrivée : ne jamais afficher « Aucune » sans le savoir. */
@@ -182,12 +184,12 @@ export function PosOrdersPanel({
 
     /** Vrai si le serveur ne peut pas encaisser cette commande : hors connexion, ou pas encore envoyée. */
     const isKeptHere = (order: PosOrder) => !online || waitingOrders.has(order.id)
-    const cashOnly = !!selected && isKeptHere(selected)
+    const kept = !!selected && isKeptHere(selected)
 
     const startPay = (order: PosOrder) => {
         setSelected(order)
         setPaymentId(paymentIdOf(order.id))
-        setMethod(isKeptHere(order) ? PAYMENT_METHOD.CASH : defaultPaymentMethod)
+        setMethod(defaultPaymentMethod)
         setReceived('')
         setView('pay')
     }
@@ -198,7 +200,7 @@ export function PosOrdersPanel({
     const canPay =
         !!selected &&
         selected.status !== 'PAID' &&
-        (method === 'CASH' ? receivedNum >= total : !cashOnly)
+        (method !== 'CASH' || receivedNum >= total)
 
     /** Sans réponse, l'opération peut être refaite telle quelle ; refusée, la liste affichée n'est plus à jour. */
     const handleSaleError = (error: unknown, action: string) => {
@@ -217,12 +219,12 @@ export function PosOrdersPanel({
     const handlePay = async () => {
         if (!selected || !canPay) return
         const label = orderLabel(selected)
-        const receivedAmount = method === PAYMENT_METHOD.CASH ? receivedNum : null
+        const receivedAmount = method === PAYMENT_METHOD.CASH ? receivedNum : total
         setPaying(true)
 
-        if (cashOnly) {
+        if (kept) {
             try {
-                await addOfflinePayment({ paymentId, orderId: selected.id, sellerId, received: receivedNum })
+                await addOfflinePayment({ paymentId, orderId: selected.id, sellerId, method, received: receivedAmount })
             } catch (error: unknown) {
                 console.error(error)
                 toast.error(error instanceof OfflineSaleError ? error.message : 'Paiement non enregistré : cet appareil n’arrive pas à le garder. Attendez le retour d’Internet.', { duration: 15_000 })
@@ -241,15 +243,14 @@ export function PosOrdersPanel({
             await forgetOpenOrder(selected.id).catch((error) => console.error(error))
         }
 
-        toast.success(`Commande ${label} payée${cashOnly ? ' hors connexion' : ''}`)
-        showPayment({ total, received: receivedNum, change })
-        void onPrint('receipt', selected.id, label, () => printReceipt(receiptPrinterName, {
+        toast.success(`Commande ${label} payée${kept ? ' hors connexion' : ''}`)
+        showPayment({ total, received: receivedAmount, change })
+        void onPrint({ kind: 'receipt', orderId: selected.id, kept }, label, () => printReceipt(receiptPrinterName, {
             restaurantName, orderLabel: label,
             tableLabel: selected.order_type === ORDER_TYPE.TAKEAWAY ? 'À emporter' : selected.restaurant_tables?.name || 'Table', createdAt: selected.created_at,
             items: selected.order_items.map(item => ({ name: item.product_name, quantity: item.quantity, unitPrice: item.unit_price, total: item.total, note: item.note })),
             currency, subtotal: total, discount: 0, total, paymentMethod: method,
-            receivedAmount: receivedAmount ?? total,
-            changeAmount: change,
+            receivedAmount, changeAmount: change,
         }))
         setPaying(false)
         setView('list')
@@ -326,10 +327,9 @@ export function PosOrdersPanel({
                                 <button
                                     key={m.id}
                                     type="button"
-                                    disabled={cashOnly && m.id !== PAYMENT_METHOD.CASH}
                                     onClick={() => setMethod(m.id)}
                                     className={cn(
-                                        'h-10 rounded-lg border text-sm font-medium disabled:pointer-events-none disabled:opacity-40',
+                                        'h-10 rounded-lg border text-sm font-medium',
                                         method === m.id
                                             ? 'bg-primary text-primary-foreground border-primary'
                                             : 'hover:bg-muted'
@@ -340,11 +340,7 @@ export function PosOrdersPanel({
                             ))}
                         </div>
 
-                        {cashOnly && (
-                            <p role="alert" className="text-sm text-amber-800">
-                                {online ? 'Commande pas encore envoyée au serveur : espèces seulement.' : 'Hors connexion : espèces seulement, pour les commandes de cette caisse.'}
-                            </p>
-                        )}
+                        {!online && method !== PAYMENT_METHOD.CASH && <OfflinePaymentHint />}
 
                         {method === 'CASH' && (
                             <div className="space-y-2 pt-2">
@@ -378,7 +374,7 @@ export function PosOrdersPanel({
                     <Button
                         variant="ghost"
                         className="w-full text-destructive"
-                        disabled={cashOnly}
+                        disabled={kept}
                         onClick={() => {
                             setCancelId(selected.id)
                             setCancelLabel(orderLabel(selected))
@@ -474,7 +470,6 @@ export function PosOrdersPanel({
                                                     {canCash && <Button
                                                         size="sm"
                                                         className="flex-1"
-                                                        disabled={isKeptHere(order) && !acceptsCash}
                                                         onClick={() => startPay(order)}
                                                     >
                                                         Encaisser
@@ -483,14 +478,7 @@ export function PosOrdersPanel({
                                                         size="sm"
                                                         variant="outline"
                                                         aria-label="Imprimer le ticket cuisine"
-                                                        disabled={isKeptHere(order)}
-                                                        onClick={() =>
-                                                            window.open(
-                                                                `/print/kitchen/${order.id}`,
-                                                                '_blank',
-                                                                'noopener,width=420,height=720'
-                                                            )
-                                                        }
+                                                        onClick={() => openTicket({ kind: 'kitchen', orderId: order.id, kept: isKeptHere(order) })}
                                                     >
                                                         <Printer className="h-3.5 w-3.5" />
                                                     </Button>
@@ -538,13 +526,7 @@ export function PosOrdersPanel({
                                                 <Button
                                                     size="sm"
                                                     variant="outline"
-                                                    onClick={() =>
-                                                        window.open(
-                                                            `/print/receipt/${order.id}`,
-                                                            '_blank',
-                                                            'noopener,width=420,height=720'
-                                                        )
-                                                    }
+                                                    onClick={() => openTicket({ kind: 'receipt', orderId: order.id, kept: false })}
                                                 >
                                                     Ticket
                                                 </Button>

@@ -5,12 +5,12 @@ import { PGlite } from '@electric-sql/pglite'
 const PRODUCTION = ['./schema.sql', '../../supabase/migrations/202612290001_secure_profiles_and_payment_methods.sql']
 const STEP_1 = '../../supabase/migrations/202612290002_atomic_sales_and_roles.sql'
 const STEP_2 = '../../supabase/migrations/202612290003_close_direct_writes.sql'
-const OFFLINE_SALES = '../../supabase/migrations/202612300001_offline_sales.sql'
+const OFFLINE_SALES = ['../../supabase/migrations/202612300001_offline_sales.sql', '../../supabase/migrations/202612300002_offline_payment_methods.sql']
 const STAGES = {
   production: PRODUCTION,
   /** Entre les deux étapes : l'ancienne version de l'application tourne encore. */
-  transition: [...PRODUCTION, STEP_1, OFFLINE_SALES],
-  final: [...PRODUCTION, STEP_1, STEP_2, OFFLINE_SALES],
+  transition: [...PRODUCTION, STEP_1, ...OFFLINE_SALES],
+  final: [...PRODUCTION, STEP_1, STEP_2, ...OFFLINE_SALES],
 }
 
 /** Deux restaurants indépendants, chacun avec son propriétaire et une commande. */
@@ -28,7 +28,8 @@ export const B = {
 }
 
 export async function createEmptyDb(stage: keyof typeof STAGES = 'final') {
-  const db = new PGlite()
+  // Montants en numeric(12,2) : « 2300.00 » et « 2300 » sont la même valeur.
+  const db = new PGlite({ parsers: { 1700: (value) => String(Number(value)) } })
   for (const file of STAGES[stage]) await db.exec(readFileSync(new URL(file, import.meta.url), 'utf8'))
   return db
 }

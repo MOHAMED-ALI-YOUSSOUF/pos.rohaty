@@ -45,7 +45,7 @@ test('un panier payé ne réapparaît jamais, même si la caisse se ferme pendan
     await payCash(page)
     await expect(page.getByText('Commande #1 encaissée')).toBeVisible()
     await cartSaved(page, 0)
-    await expect(page.getByText(/Ticket client imprimé|impression du reçu impossible/)).toHaveCount(0)
+    await expect(page.getByText(/envoyé à l’imprimante|pas parti à l’imprimante/)).toHaveCount(0)
 
     await page.reload()
     await expect(product(page, 'Riz au poulet')).toBeEnabled()

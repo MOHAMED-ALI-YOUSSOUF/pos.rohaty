@@ -10,6 +10,7 @@ import { ReviewButton } from './review-button'
 interface ReviewedSale {
     id: string
     offline_number: string | null
+    method: string | null
     received_amount: number | null
     sold_at: string
     issues: SyncIssue[]
@@ -23,7 +24,7 @@ export async function SalesToReview({ restaurantId, currency }: { restaurantId: 
     const supabase = await createClient()
     const { data, error } = await supabase
         .from('sync_operations')
-        .select('id, offline_number, received_amount, sold_at, issues, orders(order_number, offline_number), profiles!seller_id(full_name)')
+        .select('id, offline_number, method, received_amount, sold_at, issues, orders(order_number, offline_number), profiles!seller_id(full_name)')
         .eq('restaurant_id', restaurantId)
         .eq('needs_review', true)
         .order('synced_at', { ascending: false })
@@ -43,7 +44,7 @@ export async function SalesToReview({ restaurantId, currency }: { restaurantId: 
             </CardHeader>
             <CardContent>
                 <ul className="divide-y divide-amber-300">
-                    {sales.map(({ id, received_amount, sold_at, issues, orders, profiles }) => (
+                    {sales.map(({ id, method, received_amount, sold_at, issues, orders, profiles }) => (
                         <li key={id} className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
                             <div className="min-w-0 text-sm">
                                 <p className="font-semibold">
@@ -55,7 +56,7 @@ export async function SalesToReview({ restaurantId, currency }: { restaurantId: 
                                     {profiles?.full_name && `, ${profiles.full_name}`}
                                 </p>
                                 {issues.map((issue) => (
-                                    <p key={issue.code} className="mt-1">{describeIssue(issue, formatPrice(Number(received_amount ?? 0), currency))}</p>
+                                    <p key={issue.code} className="mt-1">{describeIssue(issue, formatPrice(Number(received_amount ?? 0), currency), method)}</p>
                                 ))}
                             </div>
                             <ReviewButton operationId={id} />

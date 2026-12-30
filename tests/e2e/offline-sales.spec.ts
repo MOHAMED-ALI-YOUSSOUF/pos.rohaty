@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from '@playwright/test'
+import type { APIRequestContext, BrowserContext, Page } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
 import {
     button, cart, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, serviceWorkerReady, signIn, sql, test,
@@ -30,11 +30,18 @@ async function fillCart(page: Page) {
     await chooseTakeaway(page)
 }
 const waiting = async (page: Page) => (await readLocal(page)).sales
-/** Encaisse en espèces la première commande de la liste. */
-async function payFirstOrder(page: Page) {
+/** Encaisse la première commande de la liste. */
+async function payFirstOrder(page: Page, method = 'Espèces') {
     await button(page, 'Encaisser').first().click()
-    await cart(page).getByRole('spinbutton').fill('5000')
+    await button(page, method).click()
+    if (method === 'Espèces') await cart(page).getByRole('spinbutton').fill('5000')
     await button(page, 'Encaisser').click()
+}
+/** Encaisse le panier avec un moyen électronique. */
+async function payWith(page: Page, method: string) {
+    await button(page, 'Encaisser').click()
+    await page.getByRole('dialog').getByRole('button', { name: method, exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Confirmer l’encaissement' }).click()
 }
 
 test('une vente en espèces sans Internet est gardée, puis envoyée une seule fois', async ({ page, context, mockState }) => {
@@ -45,7 +52,7 @@ test('une vente en espèces sans Internet est gardée, puis envoyée une seule f
     await expect(page.getByText('Commande C1-001 encaissée hors connexion')).toBeVisible()
     await expect(page.getByText(/1 vente à envoyer au retour d’Internet/)).toBeVisible()
     await expect(cart(page).getByText('C1-001')).toBeVisible()
-    expect(await waiting(page)).toMatchObject([{ label: 'C1-001', total: 2300, received: 10000, restaurantId: IDS.restaurant, sellerId: IDS.profile }])
+    expect(await waiting(page)).toMatchObject([{ label: 'C1-001', total: 2300, method: 'CASH', received: 10000, restaurantId: IDS.restaurant, sellerId: IDS.profile }])
     expect((await readLocal(page)).carts).toEqual({})
     expect((await mockState()).orders).toEqual([])
 
@@ -92,7 +99,7 @@ test('caisse rouverte sans Internet : elle vend, survit à une fermeture et envo
     expect((await mockState()).payments).toHaveLength(1)
 })
 
-test('une commande en cuisine, en ligne ou non, s’encaisse en espèces sans Internet', async ({ page, context, mockState }) => {
+test('une commande en cuisine, en ligne ou non, s’encaisse sans Internet par tout moyen', async ({ page, context, mockState }) => {
     await openReadyPos(page)
     await fillCart(page)
     await button(page, 'Cuisine').click()
@@ -105,8 +112,8 @@ test('une commande en cuisine, en ligne ou non, s’encaisse en espèces sans In
     await expect(page.getByText('Commande C1-001 gardée hors connexion')).toBeVisible()
 
     // La plus récente d'abord : C1-001, puis #1.
-    for (const label of ['C1-001', '#1']) {
-        await payFirstOrder(page)
+    for (const [label, method] of [['C1-001', 'Espèces'], ['#1', 'Waafi']]) {
+        await payFirstOrder(page, method)
         await expect(page.getByText(`Commande ${label} payée hors connexion`)).toBeVisible()
     }
     await expect(cart(page).getByText('Aucune')).toBeVisible()
@@ -116,25 +123,44 @@ test('une commande en cuisine, en ligne ou non, s’encaisse en espèces sans In
     await expect.poll(() => waiting(page)).toEqual([])
     const { orders, payments } = await mockState()
     expect(orders).toMatchObject([{ order_number: 1, status: 'PAID', offline_number: null }, { status: 'PAID', offline_number: 'C1-001' }])
-    expect(payments).toMatchObject([{ received_amount: 5000 }, { received_amount: 5000 }])
+    expect(payments).toHaveLength(2)
+    expect(payments).toContainEqual(expect.objectContaining({ order_id: orders[0].id, method: 'WAAFI', amount: 2300, received_amount: 2300, change_amount: 0 }))
+    expect(payments).toContainEqual(expect.objectContaining({ order_id: orders[1].id, method: 'CASH', received_amount: 5000, change_amount: 2700 }))
 })
 
-test('sans Internet, aucun paiement électronique ni annulation n’est possible', async ({ page, context }) => {
+test('tous les paiements du restaurant sont acceptés sans Internet, et eux seuls', async ({ page, context, request, mockState }) => {
+    await sql(request, `update restaurants set enabled_payment_methods = '{WAAFI,DMONEY,CARD}'`)
+    await openReadyPos(page)
+    await goOffline(page, context)
+    const methods = [['D-Money', 'DMONEY'], ['Waafi', 'WAAFI'], ['Carte', 'CARD']]
+    for (const [label] of methods) {
+        await fillCart(page)
+        await button(page, 'Encaisser').click()
+        const dialog = page.getByRole('dialog')
+        await expect(dialog.getByRole('button', { name: 'Espèces' })).toHaveCount(0)
+        await dialog.getByRole('button', { name: label, exact: true }).click()
+        // La caisse ne vérifie pas ce paiement : le vendeur, si.
+        await expect(dialog.getByText(/assurez-vous que le client a bien reçu la confirmation/)).toBeVisible()
+        await dialog.getByRole('button', { name: 'Confirmer l’encaissement' }).click()
+        await expect(cart(page).getByRole('listitem').filter({ hasText: label })).toBeVisible()
+    }
+    expect(await waiting(page)).toMatchObject(methods.map(([, method]) => ({ method, received: 2300 })))
+
+    await goOnline(page, context)
+    await expect.poll(() => waiting(page)).toEqual([])
+    const { orders, payments, sync_operations } = await mockState()
+    expect(orders).toMatchObject(methods.map(() => ({ status: 'PAID', total: 2300 })))
+    expect(payments).toMatchObject(methods.map(([, method]) => ({ method, amount: 2300, received_amount: 2300, change_amount: 0 })))
+    expect(sync_operations).toMatchObject(methods.map(([, method]) => ({ method, needs_review: false })))
+})
+
+test('sans Internet, une commande ne peut pas être annulée', async ({ page, context }) => {
     await openReadyPos(page)
     await fillCart(page)
     await button(page, 'Cuisine').click()
     await expect(page.getByText('Commande #1 envoyée')).toBeVisible()
     await goOffline(page, context)
-
     await expect(button(page, 'Annuler')).toBeDisabled()
-    await button(page, 'Encaisser').click()
-    await expect(button(page, 'Waafi')).toBeDisabled()
-    await cart(page).getByRole('button').first().click()
-
-    await fillCart(page)
-    await button(page, 'Encaisser').click()
-    await expect(page.getByRole('dialog').getByRole('button', { name: 'Waafi' })).toBeDisabled()
-    await expect(page.getByRole('dialog').getByText(/espèces seulement/)).toBeVisible()
 })
 
 test('réponse perdue pendant l’envoi : la vente repart et n’est comptée qu’une fois', async ({ page, context, mockState }) => {
@@ -172,27 +198,26 @@ test('vente en ligne sans réponse, puis coupure : elle continue hors connexion 
     expect(sync_operations).toMatchObject([{ issues: [], needs_review: false }])
 })
 
-test('paiement électronique sans réponse, puis coupure : jamais confirmé hors connexion', async ({ page, context, mockState }) => {
-    await openReadyPos(page)
-    await fillCart(page)
-    // L'envoi n'arrive pas au serveur.
-    await context.route(`${MOCK_URL}/rest/v1/rpc/create_order`, (route) => route.abort())
-    await button(page, 'Encaisser').click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Waafi' }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Confirmer l’encaissement' }).click()
-    await expect(cart(page).getByText(/Réponse du serveur non reçue/)).toBeVisible()
+for (const arrived of [true, false]) {
+    test(`paiement Waafi sans réponse, puis coupure : compté une seule fois, premier envoi ${arrived ? 'reçu' : 'perdu'}`, async ({ page, context, mockState }) => {
+        await openReadyPos(page)
+        await fillCart(page)
+        if (arrived) await loseNextResponse(context, 'rpc/create_order')
+        else await context.route(`${MOCK_URL}/rest/v1/rpc/create_order`, (route) => route.abort())
+        await payWith(page, 'Waafi')
+        await expect(cart(page).getByText(/Réponse du serveur non reçue/)).toBeVisible()
 
-    await goOffline(page, context)
-    await expect(cart(page).getByText(/le paiement Waafi n’est pas confirmé/)).toBeVisible()
-    await button(page, 'Continuer hors connexion').click()
-    await expect(page.getByText(/paiement Waafi non confirmé/)).toBeVisible()
-    expect(await waiting(page)).toMatchObject([{ received: null }])
-    await expect(button(page, 'Encaisser')).toBeEnabled()
+        await goOffline(page, context)
+        await button(page, 'Continuer hors connexion').click()
+        await expect(page.getByText('Commande C1-001 encaissée hors connexion')).toBeVisible()
 
-    await goOnline(page, context)
-    await expect.poll(() => waiting(page)).toEqual([])
-    expect(await mockState()).toMatchObject({ orders: [{ status: 'SENT_TO_KITCHEN' }], payments: [] })
-})
+        await goOnline(page, context)
+        await expect.poll(() => waiting(page)).toEqual([])
+        expect(await mockState()).toMatchObject({
+            orders: [{ status: 'PAID', offline_number: 'C1-001' }], payments: [{ method: 'WAAFI', amount: 2300 }], sync_operations: [{ issues: [] }],
+        })
+    })
+}
 
 test('payée ailleurs pendant la coupure : rien n’est écrasé, le gérant vérifie', async ({ page, context, otherRegister, mockState }) => {
     await openReadyPos(page)
@@ -210,15 +235,15 @@ test('payée ailleurs pendant la coupure : rien n’est écrasé, le gérant vé
     await button(other, 'Encaisser').click()
     await expect(other.getByText('Commande #1 payée')).toBeVisible()
 
-    await payFirstOrder(page)
+    await payFirstOrder(page, 'Waafi')
     await expect(page.getByText('Commande #1 payée hors connexion')).toBeVisible()
     await goOnline(page, context)
-    await expect(page.getByText(/déjà payée sur une autre caisse/)).toBeVisible()
+    await expect(page.getByText(/déjà payée sur une autre caisse. Le client a peut-être payé pour rien/)).toBeVisible()
     expect((await mockState()).payments).toMatchObject([{ method: 'WAAFI', amount: 2300 }])
 
     await page.goto('/dashboard')
     await expect(page.getByText('À vérifier : 1 vente hors connexion')).toBeVisible()
-    await expect(page.getByText(/5\s000 FDJ reçus en espèces alors que la commande était déjà payée/)).toBeVisible()
+    await expect(page.getByText(/2\s300 FDJ reçus \(Waafi\) alors que la commande était déjà payée/)).toBeVisible()
     await page.getByRole('button', { name: 'Marquer comme vérifiée' }).click()
     await expect(page.getByText(/À vérifier/)).toHaveCount(0)
     expect((await mockState()).sync_operations).toMatchObject([{ needs_review: false, reviewed_by: IDS.profile }])
@@ -390,17 +415,89 @@ test('Internet revient pendant un encaissement : la page attend la fin pour se r
     await expect.poll(async () => (await mockState()).payments, { timeout: 25_000 }).toMatchObject([{ received_amount: 3000 }])
 })
 
-test('l’imprimante reste joignable sans Internet, même après un rechargement', async ({ page, context, request }) => {
-    await sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test'`)
+/** Contenu d'un ticket ouvert dans sa fenêtre, une fois l'impression lancée par le navigateur. */
+async function printedTicket(context: BrowserContext, open: () => Promise<void>) {
+    const opening = context.waitForEvent('page')
+    await open()
+    const ticket = await opening
+    await ticket.waitForFunction(() => (window as unknown as { printed?: boolean }).printed)
+    const text = (await ticket.locator('.ticket').innerText()).replace(/\s+/g, ' ')
+    await ticket.close()
+    return text
+}
+/** Le navigateur « imprime » sans ouvrir sa fenêtre. */
+const spyOnPrint = (context: BrowserContext) =>
+    context.addInitScript(() => { window.print = () => { (window as unknown as { printed: boolean }).printed = true } })
+/** Aucun QZ Tray sur l'appareil, ou le navigateur interdit de le joindre : la connexion est refusée. */
+const refuseQz = (context: BrowserContext) => context.addInitScript(() => {
+    window.WebSocket = class { onerror?: (event: Event) => void; constructor() { setTimeout(() => this.onerror?.(new Event('error'))) } close() {} } as unknown as typeof WebSocket
+})
+const usePrinter = (request: APIRequestContext) => sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test', kitchen_printer_name = 'Imprimante de test'`)
+
+test('sans QZ Tray ni Internet, le navigateur imprime les tickets client et cuisine', async ({ page, context, request }) => {
+    await usePrinter(request)
+    await refuseQz(context)
+    await spyOnPrint(context)
     await openReadyPos(page)
-    // La bibliothèque d'impression est gardée sur l'appareil dès l'ouverture.
-    await expect.poll(() => page.evaluate(async () => {
-        for (const name of await caches.keys()) {
-            const cache = await caches.open(name)
-            for (const key of await cache.keys()) if (key.url.includes('/_next/static/') && (await (await cache.match(key))!.text()).includes('qz.io')) return true
+    await goOffline(page, context)
+
+    await fillCart(page)
+    const receipt = await printedTicket(context, () => payWith(page, 'Waafi'))
+    expect(receipt).toMatch(/Resto Test.*Ticket client.*CMD C1-001.*À EMPORTER.*1× Riz au poulet 2 300 FDJ.*TOTAL 2 300 FDJ.*Paiement Waafi/i)
+    await expect(page.getByText(/Commande C1-001 enregistrée, mais son ticket client n’est pas parti à l’imprimante/)).toBeVisible()
+    await expect(page.getByText(/QZ Tray non disponible/).first()).toBeVisible()
+
+    await fillCart(page)
+    const kitchen = await printedTicket(context, () => button(page, 'Cuisine').click())
+    expect(kitchen).toMatch(/TICKET CUISINE.*C1-002.*A EMPORTER.*1× RIZ AU POULET/)
+
+    // Encaissée ensuite : le ticket client garde les articles et le rendu.
+    const change = await printedTicket(context, () => payFirstOrder(page))
+    expect(change).toMatch(/CMD C1-002.*Riz au poulet.*Paiement Espèces Reçu 5 000 FDJ Rendu 2 700 FDJ/)
+
+    // Une fenêtre bloquée par le navigateur s'ouvre d'un appui, et tout ticket se réimprime.
+    expect(await printedTicket(context, () => page.getByRole('button', { name: 'Ouvrir le ticket' }).last().click())).toContain('Resto Test'.toUpperCase())
+    const first = cart(page).getByRole('listitem').filter({ hasText: 'C1-001' })
+    expect(await printedTicket(context, () => first.getByRole('button', { name: 'Ticket' }).click())).toContain('CMD C1-001')
+})
+
+test('ticket d’une vente envoyée entre-temps : il vient du serveur, avec ses deux numéros', async ({ page, context }) => {
+    await spyOnPrint(context)
+    await openReadyPos(page)
+    await goOffline(page, context)
+    await fillCart(page)
+    const opening = context.waitForEvent('page')
+    await payCash(page)
+    const ticket = await opening
+    await expect(ticket.getByText('CMD C1-001')).toBeVisible()
+
+    await goOnline(page, context)
+    await expect.poll(() => waiting(page)).toEqual([])
+    await ticket.reload()
+    await expect(ticket).toHaveURL(/\/print\/receipt\//)
+    await expect(ticket.getByText('CMD #1 (C1-001)')).toBeVisible()
+})
+
+test('le navigateur interdit QZ Tray : la caisse le dit, au lieu de se taire', async ({ page, context, request }) => {
+    await usePrinter(request)
+    await refuseQz(context)
+    await spyOnPrint(context)
+    await context.addInitScript(() => {
+        const query = Permissions.prototype.query
+        Permissions.prototype.query = function (descriptor) {
+            return (descriptor.name as string) === 'local-network-access' ? Promise.resolve({ state: 'denied' } as PermissionStatus) : query.call(this, descriptor)
         }
-        return false
-    }), { timeout: 15_000 }).toBe(true)
+    })
+    await openReadyPos(page)
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText(/Le navigateur interdit à ce site de joindre QZ Tray/)).toBeVisible()
+})
+
+test('l’imprimante reste joignable sans Internet, même après un rechargement', async ({ page, context, request }) => {
+    await usePrinter(request)
+    await spyOnPrint(context)
+    await openReadyPos(page)
     await context.setOffline(true)
     await page.reload()
     let calls = 0
@@ -412,4 +509,6 @@ test('l’imprimante reste joignable sans Internet, même après un rechargement
     await payCash(reopened)
     await expect(reopened.getByText(/L’imprimante ne répond pas. Vérifiez le ticket client de la commande C1-001/)).toBeVisible({ timeout: 20_000 })
     expect(calls).toBeGreaterThan(0)
+    // Elle ne répond pas : le ticket reste à un appui.
+    expect(await printedTicket(context, () => reopened.getByRole('button', { name: 'Ouvrir le ticket' }).click())).toContain('CMD C1-001')
 })
