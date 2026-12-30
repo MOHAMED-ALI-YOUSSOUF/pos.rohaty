@@ -11,16 +11,22 @@ export interface ReceiptTicketData extends KitchenTicketData { currency: string;
 let connectionPromise: Promise<void> | null = null
 
 /** Chrome et Edge demandent, pour chaque adresse, le droit de joindre un programme de l'appareil. Refusé, rien ne le montre. */
-const isBlockedByBrowser = () => navigator.permissions?.query({ name: 'local-network-access' as PermissionName })
-    .then(({ state }) => state === 'denied', () => false)
+async function isBlockedByBrowser() {
+    // Depuis Chrome 145, l'ancien nom ne dit plus si l'accès est refusé ; avant, le nouveau est inconnu.
+    for (const name of ['loopback-network', 'local-network-access']) {
+        try { return (await navigator.permissions.query({ name: name as PermissionName })).state === 'denied' } catch { /* nom inconnu de ce navigateur */ }
+    }
+    return false
+}
 
 export async function connectQz() {
     if (qz.websocket.isActive()) return
     // Un seul passage : un second ferait attendre le ticket de secours, que le navigateur bloquerait alors.
     connectionPromise ??= qz.websocket.connect({ retries: 0 }).catch(async (error: unknown) => {
         connectionPromise = null
-        if (await isBlockedByBrowser()) throw new Error('Le navigateur interdit à ce site de joindre QZ Tray. Dans les paramètres du site, à gauche de l’adresse, autorisez l’accès aux applications de cet appareil.')
-        throw new Error(error instanceof Error ? `QZ Tray non disponible : ${error.message}` : 'QZ Tray non disponible')
+        if (await isBlockedByBrowser()) throw new Error('Le navigateur interdit à ce site de joindre QZ Tray. Cliquez sur l’icône à gauche de l’adresse, autorisez « Applis sur l’appareil », puis réessayez.')
+        const reason = error instanceof Error ? error.message : ''
+        throw new Error(`QZ Tray non disponible : ${!reason || reason.startsWith('Unable to establish') ? 'vérifiez qu’il est ouvert sur cet appareil et, si le navigateur le demande, autorisez l’accès aux applis de cet appareil.' : reason}`)
     })
     return connectionPromise
 }

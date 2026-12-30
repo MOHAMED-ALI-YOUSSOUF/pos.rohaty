@@ -430,7 +430,7 @@ const spyOnPrint = (context: BrowserContext) =>
     context.addInitScript(() => { window.print = () => { (window as unknown as { printed: boolean }).printed = true } })
 /** Aucun QZ Tray sur l'appareil, ou le navigateur interdit de le joindre : la connexion est refusée. */
 const refuseQz = (context: BrowserContext) => context.addInitScript(() => {
-    window.WebSocket = class { onerror?: (event: Event) => void; constructor() { setTimeout(() => this.onerror?.(new Event('error'))) } close() {} } as unknown as typeof WebSocket
+    window.WebSocket = class { static CLOSED = 3; onerror?: (event: Event) => void; constructor() { setTimeout(() => this.onerror?.(new Event('error'))) } close() {} } as unknown as typeof WebSocket
 })
 const usePrinter = (request: APIRequestContext) => sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test', kitchen_printer_name = 'Imprimante de test'`)
 
@@ -445,7 +445,7 @@ test('sans QZ Tray ni Internet, le navigateur imprime les tickets client et cuis
     const receipt = await printedTicket(context, () => payWith(page, 'Waafi'))
     expect(receipt).toMatch(/Resto Test.*Ticket client.*CMD C1-001.*À EMPORTER.*1× Riz au poulet 2 300 FDJ.*TOTAL 2 300 FDJ.*Paiement Waafi/i)
     await expect(page.getByText(/Commande C1-001 enregistrée, mais son ticket client n’est pas parti à l’imprimante/)).toBeVisible()
-    await expect(page.getByText(/QZ Tray non disponible/).first()).toBeVisible()
+    await expect(page.getByText(/QZ Tray non disponible : vérifiez qu’il est ouvert/).first()).toBeVisible()
 
     await fillCart(page)
     const kitchen = await printedTicket(context, () => button(page, 'Cuisine').click())
@@ -478,20 +478,18 @@ test('ticket d’une vente envoyée entre-temps : il vient du serveur, avec ses 
     await expect(ticket.getByText('CMD #1 (C1-001)')).toBeVisible()
 })
 
-test('le navigateur interdit QZ Tray : la caisse le dit, au lieu de se taire', async ({ page, context, request }) => {
+test('le navigateur interdit QZ Tray : la caisse le dit, au lieu de se taire', async ({ page, context, browser, request }) => {
     await usePrinter(request)
     await refuseQz(context)
     await spyOnPrint(context)
-    await context.addInitScript(() => {
-        const query = Permissions.prototype.query
-        Permissions.prototype.query = function (descriptor) {
-            return (descriptor.name as string) === 'local-network-access' ? Promise.resolve({ state: 'denied' } as PermissionStatus) : query.call(this, descriptor)
-        }
-    })
     await openReadyPos(page)
+    // La vraie autorisation du navigateur, et non une réponse simulée : son nom a déjà changé une fois.
+    const { targetInfo: { browserContextId } } = await (await context.newCDPSession(page)).send('Target.getTargetInfo')
+    await (await browser.newBrowserCDPSession()).send('Browser.setPermission', { permission: { name: 'loopback-network' }, setting: 'denied', origin: new URL(page.url()).origin, browserContextId })
+    expect(await page.evaluate(() => navigator.permissions.query({ name: 'loopback-network' as PermissionName }).then(({ state }) => state))).toBe('denied')
     await fillCart(page)
     await payCash(page)
-    await expect(page.getByText(/Le navigateur interdit à ce site de joindre QZ Tray/)).toBeVisible()
+    await expect(page.getByText(/Le navigateur interdit à ce site de joindre QZ Tray.*Applis sur l’appareil/)).toBeVisible()
 })
 
 test('l’imprimante reste joignable sans Internet, même après un rechargement', async ({ page, context, request }) => {
