@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { PosClient } from './pos-client'
 import type { Restaurant } from '@/types'
 import { normalizePaymentMethods } from '@/lib/constants'
+import { AccountDisabled } from '@/components/account-disabled'
 
 export default async function PosPage() {
     const supabase = await createClient()
@@ -15,11 +16,12 @@ export default async function PosPage() {
 
     const { data: profile } = await supabase
         .from('profiles')
-        .select('id, full_name, restaurant_id, role, restaurants(name, currency, kitchen_printer_name, receipt_printer_name, enabled_payment_methods)')
+        .select('id, full_name, restaurant_id, role, is_active, restaurants(name, currency, kitchen_printer_name, receipt_printer_name, enabled_payment_methods)')
         .eq('user_id', user.id)
         .single()
 
     if (!profile) redirect('/login')
+    if (!profile.is_active) return <AccountDisabled />
 
     const restaurantId = profile.restaurant_id
     const restaurant = Array.isArray(profile.restaurants)
@@ -62,6 +64,7 @@ export default async function PosPage() {
                 kitchenPrinterName: restaurant?.kitchen_printer_name || null,
                 receiptPrinterName: restaurant?.receipt_printer_name || null,
                 enabledPaymentMethods: normalizePaymentMethods(restaurant?.enabled_payment_methods),
+                role: profile.role,
             }}
         />
     )

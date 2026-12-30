@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { CartItem } from '@/types'
+import type { CartItem, Submission } from '@/types'
 import type { OrderType } from '@/lib/constants'
 
 type OrderState = {
@@ -8,6 +8,8 @@ type OrderState = {
   tableName: string | null
   items: CartItem[]
   note: string
+  /** Vente partie au serveur : tant qu'il n'a pas répondu, le panier reste figé. */
+  submission: Submission | null
 
   setOrderType: (type: OrderType) => void
   setTable: (id: string | null, name: string | null) => void
@@ -16,6 +18,7 @@ type OrderState = {
   removeItem: (productId: string) => void
   setItemNote: (productId: string, note: string) => void
   setNote: (note: string) => void
+  setSubmission: (submission: Submission | null) => void
   clearOrder: () => void
   getSubtotal: () => number
   getTotal: () => number
@@ -27,6 +30,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
   tableName: null,
   items: [],
   note: '',
+  submission: null,
 
   setOrderType: (type) => set({ orderType: type, tableId: null, tableName: null }),
 
@@ -77,6 +81,8 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
   setNote: (note) => set({ note }),
 
+  setSubmission: (submission) => set({ submission }),
+
   clearOrder: () =>
     set({
       orderType: 'DINE_IN',
@@ -84,6 +90,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       tableName: null,
       items: [],
       note: '',
+      submission: null,
     }),
 
   getSubtotal: () =>

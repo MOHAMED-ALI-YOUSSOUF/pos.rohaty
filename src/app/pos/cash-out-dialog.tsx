@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,6 +15,10 @@ import {
 } from '@/components/ui/dialog'
 import { toast } from 'sonner'
 import { formatPrice } from '@/lib/formatters'
+import { isUncertain, saleErrorMessage } from '@/lib/services/sale-rpc'
+
+/** Code PostgreSQL : cet identifiant est déjà enregistré. */
+const ALREADY_RECORDED = '23505'
 
 export function CashOutDialog({
   open,
@@ -22,19 +26,24 @@ export function CashOutDialog({
   restaurantId,
   profileId,
   currency,
+  online,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   restaurantId: string
   profileId: string
   currency: string
+  online: boolean
 }) {
   const [amount, setAmount] = useState('')
   const [reason, setReason] = useState('')
   const [note, setNote] = useState('')
   const [loading, setLoading] = useState(false)
+  /** Dernière sortie envoyée : la renvoyer à l'identique garde son identifiant, donc pas de doublon. */
+  const lastSent = useRef({ id: '', content: '' })
 
   const reset = () => {
+    lastSent.current = { id: '', content: '' }
     setAmount('')
     setReason('')
     setNote('')
@@ -52,9 +61,13 @@ export function CashOutDialog({
       return
     }
 
+    const content = JSON.stringify([value, reason.trim(), note.trim()])
+    if (lastSent.current.content !== content) lastSent.current = { id: crypto.randomUUID(), content }
+
     setLoading(true)
     const supabase = createClient()
     const { error } = await supabase.from('cash_movements').insert({
+      id: lastSent.current.id,
       restaurant_id: restaurantId,
       type: 'CASH_OUT',
       amount: value,
@@ -63,8 +76,10 @@ export function CashOutDialog({
       created_by: profileId,
     })
 
-    if (error) {
-      toast.error(error.message)
+    if (error && error.code !== ALREADY_RECORDED) {
+      toast.error(isUncertain(error)
+        ? 'Réponse du serveur non reçue. Validez de nouveau : la sortie ne sera comptée qu’une fois.'
+        : saleErrorMessage(error))
       setLoading(false)
       return
     }
@@ -126,6 +141,8 @@ export function CashOutDialog({
             />
           </div>
 
+          {!online && <p role="alert" className="text-sm text-destructive">Hors connexion : la sortie pourra être enregistrée au retour d’Internet.</p>}
+
           <DialogFooter className="gap-2 sm:gap-0">
             <Button
               type="button"
@@ -135,7 +152,7 @@ export function CashOutDialog({
             >
               Annuler
             </Button>
-            <Button type="submit" disabled={loading}>
+            <Button type="submit" disabled={!online || loading}>
               {loading ? 'Enregistrement...' : 'Retirer de la caisse'}
             </Button>
           </DialogFooter>
