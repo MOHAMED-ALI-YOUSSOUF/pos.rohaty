@@ -1,4 +1,4 @@
-import type { APIRequestContext, BrowserContext, Page } from '@playwright/test'
+import type { APIRequestContext, BrowserContext, Page, WebSocketRoute } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
 import {
     button, cart, chooseTakeaway, expect, login, loseNextResponse, OFFLINE, openPos, payCash, product, readLocal, serviceWorkerReady, signIn, sql, test,
@@ -422,6 +422,9 @@ async function printedTicket(context: BrowserContext, open: () => Promise<void>)
     const ticket = await opening
     await ticket.waitForFunction(() => (window as unknown as { printed?: boolean }).printed)
     const text = (await ticket.locator('.ticket').innerText()).replace(/\s+/g, ' ')
+    // Une imprimante thermique ne connaît que le noir : le gris y sort en pointillés.
+    await ticket.emulateMedia({ media: 'print' })
+    expect(await ticket.locator('.ticket *').evaluateAll((nodes) => [...new Set(nodes.map((node) => getComputedStyle(node).color))])).toEqual(['rgb(0, 0, 0)'])
     await ticket.close()
     return text
 }
@@ -432,6 +435,21 @@ const spyOnPrint = (context: BrowserContext) =>
 const refuseQz = (context: BrowserContext) => context.addInitScript(() => {
     window.WebSocket = class { static CLOSED = 3; onerror?: (event: Event) => void; constructor() { setTimeout(() => this.onerror?.(new Event('error'))) } close() {} } as unknown as typeof WebSocket
 })
+/** QZ Tray simulé : il accepte tout, et garde ce que la caisse voulait imprimer. */
+async function simulateQz(context: BrowserContext) {
+    const printed: string[] = []
+    let connection: WebSocketRoute | undefined
+    await context.routeWebSocket(/.*/, (socket) => {
+        connection = socket
+        socket.onMessage((message) => {
+            if (message === 'ping') return
+            const { uid, call, params } = JSON.parse(String(message))
+            if (call === 'print') printed.push(params.data.join(''))
+            socket.send(JSON.stringify({ uid, result: call === 'getVersion' ? '2.2.6' : call === 'printers.find' ? params.query : null }))
+        })
+    })
+    return { printed, restart: () => connection?.close() }
+}
 const usePrinter = (request: APIRequestContext) => sql(request, `update restaurants set receipt_printer_name = 'Imprimante de test', kitchen_printer_name = 'Imprimante de test'`)
 
 test('sans QZ Tray ni Internet, le navigateur imprime les tickets client et cuisine', async ({ page, context, request }) => {
@@ -459,6 +477,26 @@ test('sans QZ Tray ni Internet, le navigateur imprime les tickets client et cuis
     expect(await printedTicket(context, () => page.getByRole('button', { name: 'Ouvrir le ticket' }).last().click())).toContain('Resto Test'.toUpperCase())
     const first = cart(page).getByRole('listitem').filter({ hasText: 'C1-001' })
     expect(await printedTicket(context, () => first.getByRole('button', { name: 'Ticket' }).click())).toContain('CMD C1-001')
+})
+
+test('sans Internet, l’imprimante thermique reçoit les tickets, même après un redémarrage de QZ Tray', async ({ page, context, request }) => {
+    await usePrinter(request)
+    const qz = await simulateQz(context)
+    await openReadyPos(page)
+    await goOffline(page, context)
+
+    await fillCart(page)
+    await payCash(page)
+    await expect(page.getByText('Ticket client envoyé à l’imprimante')).toBeVisible()
+    expect(qz.printed[0]).toMatch(/RESTO TEST[^]*C1-001[^]*A EMPORTER[^]*1x Riz au poulet +2 300 FDJ[^]*TOTAL +2 300 FDJ[^]*Especes[^]*Rendu +7 700 FDJ/)
+
+    await qz.restart()
+    await fillCart(page)
+    await button(page, 'Cuisine').click()
+    await expect(page.getByText('Ticket cuisine envoyé à l’imprimante')).toBeVisible()
+    expect(qz.printed[1]).toMatch(/TICKET CUISINE[^]*C1-002[^]*1x RIZ AU POULET/)
+    expect(qz.printed).toHaveLength(2)
+    expect(context.pages(), 'aucun ticket de secours').toHaveLength(1)
 })
 
 test('ticket d’une vente envoyée entre-temps : il vient du serveur, avec ses deux numéros', async ({ page, context }) => {

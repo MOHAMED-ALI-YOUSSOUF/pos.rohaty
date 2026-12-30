@@ -62,7 +62,7 @@ export function KitchenTicket({ order }: { order: PosOrder & { restaurants: { na
             </div>
 
             {/* Ticket */}
-            <div className="ticket mx-auto bg-white shadow-md print:shadow-none">
+            <div className="ticket mx-auto bg-white shadow-md print:shadow-none print:**:border-black print:**:text-black">
                 {/* En-tête */}
                 <div className="px-3 pt-4 pb-2 text-center">
                     <p className="text-[11px] tracking-[0.2em] uppercase text-neutral-500">
