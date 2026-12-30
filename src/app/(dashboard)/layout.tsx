@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { signOut } from '@/lib/supabase/sign-out'
 import { AccountDisabled } from '@/components/account-disabled'
+import { PendingSales } from '@/components/dashboard/pending-sales'
 import { Sidebar } from '@/components/dashboard/sidebar'
 import type { Restaurant } from '@/types'
 
@@ -46,6 +47,8 @@ export default async function DashboardLayout({
 
                 {/* Espace pour le bouton mobile */}
                 <div className="lg:hidden h-16" />
+
+                <PendingSales restaurantId={profile.restaurant_id} role={profile.role} />
 
                 <div className="p-4 md:p-6 lg:p-8 max-w-7xl mx-auto">
                     {children}

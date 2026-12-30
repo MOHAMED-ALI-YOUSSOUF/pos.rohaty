@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
 const APP_PORT = 3100
-const MOCK_PORT = 54399
+// Sous 49152 : au-delà, Windows distribue les ports aux autres programmes.
+const MOCK_PORT = 24399
 export const MOCK_URL = `http://127.0.0.1:${MOCK_PORT}`
 
 export default defineConfig({

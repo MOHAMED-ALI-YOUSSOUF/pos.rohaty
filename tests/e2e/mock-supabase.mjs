@@ -19,7 +19,9 @@ const SEED_USERS = [
 ]
 let USERS = [...SEED_USERS]
 const PASSWORD = 'mot-de-passe-de-test'
-const TABLES = ['restaurants', 'profiles', 'categories', 'products', 'restaurant_tables', 'terminals', 'orders', 'order_items', 'payments', 'cash_movements']
+const TABLES = ['restaurants', 'profiles', 'categories', 'products', 'restaurant_tables', 'terminals', 'orders', 'order_items', 'payments', 'cash_movements', 'sync_operations']
+/** Ordre des lignes rendues aux tests, quand ce n'est pas la date de création. */
+const STATE_ORDER = { order_items: 'ctid', sync_operations: 'synced_at' }
 
 // Aucune imprimante : les tests ne doivent jamais imprimer pour de vrai.
 const SEED = `
@@ -55,6 +57,10 @@ const readTable = async (userId, table) => toRows(await asUser(db, userId, `sele
 const RELATIONS = {
   profiles: { restaurants: (row, { restaurants }) => restaurants.find((r) => r.id === row.restaurant_id) ?? null },
   payments: { orders: (row, { orders }) => orders.find((o) => o.id === row.order_id) ?? null },
+  sync_operations: {
+    orders: (row, { orders }) => orders.find((o) => o.id === row.order_id) ?? null,
+    profiles: (row, { profiles }) => profiles.find((p) => p.id === row.seller_id) ?? null,
+  },
   orders: {
     restaurants: (row, { restaurants }) => restaurants.find((r) => r.id === row.restaurant_id) ?? null,
     restaurant_tables: (row, { restaurant_tables }) => restaurant_tables.find((t) => t.id === row.table_id) ?? null,
@@ -141,7 +147,7 @@ async function handle(request, url) {
   if (url.pathname === '/__state') {
     const state = {}
     for (const table of TABLES) {
-      state[table] = toRows((await db.query(`select to_jsonb(t) as row from public.${table} t order by ${table === 'order_items' ? 'ctid' : 'created_at'}`)).rows)
+      state[table] = toRows((await db.query(`select to_jsonb(t) as row from public.${table} t order by ${STATE_ORDER[table] ?? 'created_at'}`)).rows)
     }
     return [200, state]
   }

@@ -50,7 +50,7 @@ export function PrinterSettings({ restaurantId, initialKitchenPrinter, initialRe
     const options = Array.from(new Set([initialKitchenPrinter, initialReceiptPrinter, ...printers].filter((value): value is string => !!value)))
 
     return <Card>
-        <CardHeader><CardTitle className="text-base">Impression</CardTitle><CardDescription>QZ Tray et imprimantes thermiques locales</CardDescription></CardHeader>
+        <CardHeader><CardTitle className="text-base">Impression</CardTitle><CardDescription>QZ Tray et imprimantes thermiques, papier de 80 mm</CardDescription></CardHeader>
         <CardContent className="space-y-4">
             <div className="flex flex-wrap items-center gap-3"><Button type="button" variant="outline" onClick={detect} disabled={loading}>{loading ? 'Détection…' : 'Détecter les imprimantes'}</Button><span className="text-sm text-muted-foreground">{status === 'connected' ? 'QZ Tray connecté' : status === 'unavailable' ? 'QZ Tray non disponible' : 'QZ Tray non vérifié'}</span></div>
             <div className="grid sm:grid-cols-2 gap-4">

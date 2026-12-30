@@ -19,4 +19,11 @@ export interface Order {
     restaurant_tables?: { name: string } | { name: string }[] | null; restaurants?: { name: string; currency?: string } | null
     order_items?: OrderItem[]; payments?: Payment[] | null; payment?: Payment | null
 }
+/** Commande affichée à la caisse. `order_number` est nul tant que le serveur ne l'a pas reçue. */
+export interface PosOrder {
+    id: string; restaurant_id: string; terminal_id: string | null; order_number: number | null; offline_number?: string | null
+    status: OrderStatus | string; order_type: OrderType | string; table_id: string | null; note: string | null
+    subtotal: number; discount: number; total: number; created_at: string
+    restaurant_tables: { name: string } | null; order_items: OrderItem[]
+}
 export interface PosProps { categories: Category[]; products: Product[]; tables: RestaurantTable[]; profile: PosProfile }

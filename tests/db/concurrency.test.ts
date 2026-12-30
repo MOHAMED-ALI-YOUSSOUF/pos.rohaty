@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -11,12 +12,14 @@ import { A } from './test-db'
  *   PG_BIN=<dossier bin de PostgreSQL 17> npx vitest run tests/db/concurrency.test.ts
  */
 const BIN = process.env.PG_BIN ?? ''
-const PORT = '54317'
+let port = 0
 const FILES = {
   schema: './schema.sql',
   secure: '../../supabase/migrations/202612290001_secure_profiles_and_payment_methods.sql',
   step1: '../../supabase/migrations/202612290002_atomic_sales_and_roles.sql',
   step2: '../../supabase/migrations/202612290003_close_direct_writes.sql',
+  offline: '../../supabase/migrations/202612300001_offline_sales.sql',
+  offlineMethods: '../../supabase/migrations/202612300002_offline_payment_methods.sql',
 }
 
 const uuid = (kind: string, n = 0) => `00000000-0000-4000-8000-${kind}${String(n).padStart(12 - kind.length, '0')}`
@@ -33,7 +36,7 @@ type Result = { rows: string[]; errors: string[] }
 function psql(database: string, script: string, app = 'test') {
   return new Promise<Result>((resolve, reject) => {
     const child = spawn(join(BIN, 'psql'), ['-X', '-q', '-A', '-t', '-v', 'VERBOSITY=verbose', '-d', database], {
-      env: { ...process.env, PGHOST: '127.0.0.1', PGPORT: PORT, PGUSER: 'postgres', PGCLIENTENCODING: 'UTF8', PGAPPNAME: app },
+      env: { ...process.env, PGHOST: '127.0.0.1', PGPORT: String(port), PGUSER: 'postgres', PGCLIENTENCODING: 'UTF8', PGAPPNAME: app },
     })
     let [out, err] = ['', '']
     child.stdout.on('data', (chunk) => { out += chunk })
@@ -79,11 +82,17 @@ const overlap = (first: string, second: string, end = 'commit') => Promise.all([
   psql(db, `${FIRST_IS_PAUSED} ${second}`, 'second'),
 ])
 
-const sell = (id = ORDER, method: 'CASH' | null = 'CASH') => as(CASHIER, `select create_order('${id}', 'TAKEAWAY',
+type Method = 'CASH' | 'WAAFI' | null
+const sell = (id = ORDER, method: Method = 'CASH') => as(CASHIER, `select create_order('${id}', 'TAKEAWAY',
   '[{"product_id":"${RICE}","quantity":1,"unit_price":2300},{"product_id":"${JUICE}","quantity":2,"unit_price":800}]',
   p_method => ${method ? `'${method}'` : 'null'}, p_received => 5000)`)
-const pay = (payment: string, user = A.user, order = ORDER) => as(user, `select pay_order('${payment}', '${order}', 'CASH', 5000)`)
+const pay = (payment: string, user = A.user, order = ORDER, method: Method = 'CASH') => as(user, `select pay_order('${payment}', '${order}', '${method}', 5000)`)
 const cancel = (user = A.user, order = ORDER) => as(user, `select cancel_order('${order}')`)
+/** Vente faite hors connexion puis envoyée ; sans `content`, encaissement d'une commande existante. */
+const sync = (operation: string, { method = 'CASH' as Method, content = true, user = CASHIER, order = ORDER } = {}) => as(user, `select sync_sale(
+  '${operation}', '${A.restaurant}', '${A.profile}', '${order}', 60,
+  ${content ? `'{"order_type":"TAKEAWAY","table_id":null,"note":null,"items":[{"product_id":"${RICE}","name":"Riz","quantity":1,"unit_price":2300},{"product_id":"${JUICE}","name":"Jus","quantity":2,"unit_price":800}]}'` : 'null'},
+  ${method && 5000}, 'C1-001', p_method => ${method ? `'${method}'` : 'null'})`)
 const receipt = ({ rows }: Result) => JSON.parse(rows[0])
 
 const PAID_ONCE = [{ status: 'PAID', total: 3900, items: 2, items_total: 3900, payments: 1, paid: 3900 }]
@@ -91,6 +100,16 @@ const summary = () => query(`
   select o.status, o.total, i.items, i.items_total, p.payments, p.paid from orders o,
     lateral (select count(*) as items, sum(total) as items_total from order_items where order_id = o.id) i,
     lateral (select count(*) as payments, coalesce(sum(amount), 0) as paid from payments where order_id = o.id) p`)
+
+/** Un port libre, hors de la plage que Windows distribue aux autres programmes. */
+async function freePort(): Promise<number> {
+  const candidate = 20_000 + Math.floor(Math.random() * 10_000)
+  const free = await new Promise<boolean>((resolve) => {
+    const server = createServer().on('error', () => resolve(false))
+    server.listen(candidate, '127.0.0.1', () => server.close(() => resolve(true)))
+  })
+  return free ? candidate : freePort()
+}
 
 let folder = ''
 let db = ''
@@ -103,14 +122,17 @@ const createDatabase = async (template: 'transition' | 'final') => {
 describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
   const pg = (command: string, args: string[]) => {
     const { status } = spawnSync(join(BIN, command), args, { stdio: 'ignore' })
-    if (status !== 0) throw new Error(`${command} a échoué, voir ${folder}`)
+    if (status === 0) return
+    const log = join(folder, 'log')
+    throw new Error(`${command} a échoué. ${existsSync(log) ? readFileSync(log, 'utf8') : ''}`)
   }
 
   beforeAll(async () => {
     folder = mkdtempSync(join(tmpdir(), 'rohaty-pg-'))
+    port = await freePort()
     const data = join(folder, 'data')
     pg('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--locale=C'])
-    pg('pg_ctl', ['-D', data, '-l', join(folder, 'log'), '-w', '-o', `-p ${PORT} -c listen_addresses=127.0.0.1`, 'start'])
+    pg('pg_ctl', ['-D', data, '-l', join(folder, 'log'), '-w', '-o', `-p ${port} -c listen_addresses=127.0.0.1`, 'start'])
 
     // Chaque fichier est appliqué d'un bloc, comme une migration Supabase.
     const apply = (database: string, file: string) => run(database, `begin; ${readFileSync(new URL(file, import.meta.url), 'utf8')}\n; commit;`)
@@ -127,6 +149,8 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
         ('${RICE}', '${A.restaurant}', '${A.restaurant}', 'Riz', 2300), ('${JUICE}', '${A.restaurant}', '${A.restaurant}', 'Jus', 800);`)
     await run('postgres', 'create database transition template production')
     await apply('transition', FILES.step1)
+    await apply('transition', FILES.offline)
+    await apply('transition', FILES.offlineMethods)
     await run('postgres', 'create database final template transition')
     await apply('final', FILES.step2)
   }, 300_000)
@@ -211,6 +235,39 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
     })
   })
 
+  describe('une vente hors connexion envoyée au même moment', () => {
+    it('par deux onglets n’est enregistrée qu’une fois', async () => {
+      const [first, second] = await overlap(sync(ORDER), sync(ORDER))
+      expect(receipt(second)).toEqual(receipt(first))
+      expect(await summary()).toEqual(PAID_ONCE)
+      expect(await query('select id from sync_operations')).toEqual([{ id: ORDER }])
+    })
+
+    it('que son premier envoi, resté sans réponse, n’est comptée qu’une fois', async () => {
+      for (const [first, second] of [[sell(), sync(ORDER)], [sync(ORDER), sell()]]) {
+        await run(db, 'delete from orders')
+        const results = await overlap(first, second)
+        expect(results.flatMap(({ errors }) => errors)).toEqual([])
+        expect(await summary()).toEqual(PAID_ONCE)
+      }
+    })
+
+    it('qu’un encaissement sur une autre caisse : un seul paiement, l’autre est à vérifier', async () => {
+      await run(db, sell(ORDER, null))
+      const [, second] = await overlap(pay(OTHER_PAYMENT), sync(PAYMENT, { content: false }))
+      expect(receipt(second)).toMatchObject({ status: 'PAID', issues: [{ code: 'ORDER_ALREADY_PAID' }] })
+      expect(await summary()).toEqual(PAID_ONCE)
+      expect(await query('select id, needs_review from sync_operations')).toEqual([{ id: PAYMENT, needs_review: true }])
+    })
+
+    it('qu’une annulation : la commande reste annulée, les espèces sont à vérifier', async () => {
+      await run(db, sell(ORDER, null))
+      const [, second] = await overlap(cancel(), sync(PAYMENT, { content: false }))
+      expect(receipt(second)).toMatchObject({ status: 'CANCELLED', issues: [{ code: 'ORDER_CANCELLED' }] })
+      expect(await summary()).toMatchObject([{ status: 'CANCELLED', payments: 0 }])
+    })
+  })
+
   it('deux caisses déclarées en même temps ont des numéros différents ; la même, un seul', async () => {
     const register = (id: string) => as(CASHIER, `select register_terminal('${id}')`)
     const different = await overlap(register(TERMINAL), register(OTHER_TERMINAL))
@@ -266,7 +323,11 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
       const order = pick(40)
       const id = uuid('e', order)
       const payment = uuid('b', order * 10 + pick(3))
-      return [sell(id), sell(id, null), sell(id, null), pay(payment, CASHIER, id), pay(payment, CASHIER, id), cancel(CASHIER, id)][pick(6)]
+      const method = (['CASH', 'WAAFI'] as const)[pick(2)]
+      return [
+        sell(id, method), sell(id, null), sell(id, null), pay(payment, CASHIER, id, method), pay(payment, CASHIER, id, method), cancel(CASHIER, id),
+        sync(id, { order: id, method }), sync(id, { order: id, method: null }), sync(payment, { order: id, method, content: false }), sync(payment, { order: id, method }),
+      ][pick(10)]
     }
     const results = await Promise.all(Array.from({ length: 12 }, () =>
       psql(db, Array.from({ length: 250 }, operations).join('\n'))))
@@ -283,6 +344,12 @@ describe.skipIf(!BIN)('caisses simultanées, sur un vrai PostgreSQL', () => {
       expect(order).toMatchObject({ total: 3900, items: 2, items_total: 3900, payments: paid ? 1 : 0, paid: paid ? 3900 : 0 })
     }
     expect(new Set(orders.map(({ status }) => status))).toContain('PAID')
+    // Argent reçu hors connexion : compté dans un paiement du même moyen, ou signalé au gérant. Jamais oublié.
+    expect(await query(`select s.id, s.method from sync_operations s join orders o on o.id = s.order_id
+      where s.method is not null and not s.needs_review and not exists (
+        select 1 from payments p where p.order_id = o.id and p.method = s.method and (p.id = s.id or p.created_at = o.created_at)
+      )`)).toEqual([])
+    expect(await query('select count(*) from sync_operations where needs_review')).not.toEqual([{ count: 0 }])
     expect(await query('select count(*) - count(distinct order_number) as duplicates from orders')).toEqual([{ duplicates: 0 }])
   }, 120_000)
 }, 60_000)

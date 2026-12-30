@@ -28,6 +28,9 @@ import type { HistoryPeriod } from '@/lib/date-range'
 type Order = {
     id: string
     order_number: number
+    /** Présents seulement pour une vente faite hors connexion. */
+    offline_number?: string | null
+    synced_at?: string | null
     status: string
     order_type: string
     total: number
@@ -118,6 +121,7 @@ export function OrdersHistoryClient({
                                         <TableRow key={order.id}>
                                             <TableCell className="font-medium">
                                                 #{order.order_number}
+                                                {order.offline_number && <p className="text-xs font-normal text-muted-foreground">{order.offline_number}</p>}
                                             </TableCell>
                                             <TableCell>
                                                 {order.order_type === 'TAKEAWAY'
@@ -152,6 +156,11 @@ export function OrdersHistoryClient({
                                                     hour: '2-digit',
                                                     minute: '2-digit',
                                                 })}
+                                                {order.synced_at && (
+                                                    <p className="text-xs">
+                                                        Reçue à {new Date(order.synced_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                                                    </p>
+                                                )}
                                             </TableCell>
                                             <TableCell className="text-right">
                                                 {order.status === 'PAID' ? (

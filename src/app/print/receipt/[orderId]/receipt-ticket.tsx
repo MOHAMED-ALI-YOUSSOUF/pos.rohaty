@@ -6,38 +6,10 @@ import { Button } from '@/components/ui/button'
 import { Printer, ArrowLeft } from 'lucide-react'
 import { formatPrice } from '@/lib/formatters'
 import { PAYMENT_METHOD_LABEL } from '@/lib/constants'
+import { ticketNumber } from '@/lib/order-label'
+import type { Payment, PosOrder } from '@/types'
 
-type OrderItem = {
-  product_name: string
-  quantity: number
-  unit_price: number
-  total: number
-  note: string | null
-}
-
-type Payment = {
-  method: string
-  amount: number
-  received_amount: number | null
-  change_amount: number | null
-} | null
-
-type Order = {
-  id: string
-  order_number: number
-  order_type: string
-  total: number
-  subtotal: number
-  discount: number
-  note: string | null
-  created_at: string
-  restaurant_tables: { name: string } | null
-  restaurants: { name: string; currency: string } | null
-  order_items: OrderItem[]
-  payment: Payment
-}
-
-export function ReceiptTicket({ order }: { order: Order }) {
+export function ReceiptTicket({ order }: { order: PosOrder & { restaurants: { name: string; currency: string } | null; payment: Payment | null } }) {
   const [printing, setPrinting] = useState(false)
 
   const restaurantName = order.restaurants?.name || 'RESTAURANT'
@@ -86,7 +58,7 @@ export function ReceiptTicket({ order }: { order: Order }) {
       </div>
 
       {/* Ticket client */}
-      <div className="ticket mx-auto bg-white shadow-md print:shadow-none">
+      <div className="ticket mx-auto bg-white shadow-md print:shadow-none print:**:border-black print:**:text-black">
         {/* En-tête */}
         <div className="px-3 pt-4 pb-2 text-center">
           <p className="text-base font-black tracking-wide uppercase">
@@ -102,7 +74,7 @@ export function ReceiptTicket({ order }: { order: Order }) {
         {/* Infos */}
         <div className="px-3 py-3 space-y-0.5 text-sm">
           <div className="flex justify-between">
-            <span className="font-bold">CMD #{order.order_number}</span>
+            <span className="font-bold">CMD {ticketNumber(order)}</span>
             <span className="text-xs">{timeStr}</span>
           </div>
           <p className="font-semibold uppercase">{tableLabel}</p>

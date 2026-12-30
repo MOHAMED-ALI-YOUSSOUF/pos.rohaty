@@ -1,9 +1,10 @@
 import { test as base, expect } from '@playwright/test'
 import type { APIRequestContext, BrowserContext, Page } from '@playwright/test'
 import { MOCK_URL } from '../../playwright.config'
+import { IDS } from './ids'
 
 type Row = Record<string, unknown>
-type MockState = Record<'orders' | 'order_items' | 'payments' | 'cash_movements' | 'terminals' | 'restaurants' | 'profiles' | 'products' | 'categories' | 'restaurant_tables', Row[]>
+type MockState = Record<'orders' | 'order_items' | 'payments' | 'cash_movements' | 'terminals' | 'restaurants' | 'profiles' | 'products' | 'categories' | 'restaurant_tables' | 'sync_operations', Row[]>
 
 /** Coupe Internet et les imprimantes. Renvoie les appels au vrai Supabase, qui doivent rester vides. */
 async function isolate(context: BrowserContext) {
@@ -51,6 +52,37 @@ export const sql = (request: APIRequestContext, query: string) => request.post(`
 /** Exécute l'opération sur le serveur, mais la caisse n'en reçoit jamais la réponse. Une seule fois. */
 export const loseNextResponse = (context: BrowserContext, path: string) =>
   context.route(`${MOCK_URL}/rest/v1/${path}`, async (route) => { await route.fetch(); await route.abort() }, { times: 1 })
+
+export const OFFLINE = 'Hors connexion.'
+export const serviceWorkerReady = (page: Page) => page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+
+type LocalCart = { items: { quantity: number }[]; submission: { orderId: string } | null }
+type LocalData = { register: unknown[]; openOrders: { id: string }[]; sales: Row[]; carts: Record<string, LocalCart> }
+
+/** Contenu de la base locale, sans passer par le code testé. */
+export const readLocal = (page: Page) => page.evaluate(() => new Promise<LocalData>((resolve, reject) => {
+  const opening = indexedDB.open('rohaty-pos')
+  opening.onerror = () => reject(opening.error)
+  opening.onsuccess = () => {
+    const db = opening.result
+    const transaction = db.transaction(['register', 'carts', 'openOrders', 'sales'])
+    const [register, openOrders, sales, carts] = ['register', 'openOrders', 'sales', 'carts'].map((name) => transaction.objectStore(name).getAll())
+    const keys = transaction.objectStore('carts').getAllKeys()
+    transaction.oncomplete = () => {
+      db.close()
+      resolve({
+        register: register.result, openOrders: openOrders.result, sales: sales.result,
+        carts: Object.fromEntries(keys.result.map((key, i) => [key, carts.result[i]])),
+      })
+    }
+  }
+}))
+
+/** Attend que le panier soit réellement écrit sur l'appareil. */
+export const cartSaved = (page: Page, quantity: number) => expect.poll(async () => {
+  const saved: LocalCart | undefined = (await readLocal(page)).carts[IDS.profile]
+  return saved?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0
+}).toBe(quantity)
 
 export async function signIn(page: Page, email: string) {
   await page.goto('/login')
